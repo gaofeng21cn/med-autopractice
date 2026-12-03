@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="assets/branding/medautopractice-logo.png" alt="Med Auto Practice 标志" width="132" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/medautopractice-logo-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/medautopractice-logo.png" />
+    <img src="assets/branding/medautopractice-logo.png" alt="Med Auto Practice 标志" width="132" />
+  </picture>
 </p>
 
 <p align="center"><a href="./README.en.md">English</a> | <strong>中文</strong></p>
