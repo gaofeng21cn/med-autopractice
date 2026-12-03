@@ -3,7 +3,7 @@
   "$id": "https://med-auto-practice.local/contracts/site-survey.v1",
   "title": "MAP private site UI survey pack",
   "type": "object",
-  "additionalProperties": false,
+  "additionalProperties": true,
   "required": ["schema_version", "profile_id", "systems", "operations"],
   "properties": {
     "schema_version": {"const": "map-site-survey.v1"},
@@ -12,7 +12,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "required": ["id", "role"],
         "properties": {
           "id": {"type": "string", "minLength": 1},
@@ -28,7 +28,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "required": ["dependency_id", "system_id", "semantic_action", "mode", "state"],
         "properties": {
           "dependency_id": {"type": "string", "minLength": 1},

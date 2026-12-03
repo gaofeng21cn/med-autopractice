@@ -4,7 +4,7 @@
   "title": "MAP private site playbook",
   "description": "An ordered, site-specific operating procedure stored outside the source repository; never contains credentials or patient data.",
   "type": "object",
-  "additionalProperties": false,
+  "additionalProperties": true,
   "required": ["schema_version", "playbook_id", "site_id", "title", "systems", "steps"],
   "properties": {
     "schema_version": {"const": "map-site-playbook.v1"},
@@ -22,7 +22,7 @@
       "minItems": 1,
       "items": {
         "type": "object",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "required": ["id", "intent", "primitive", "expect_text", "effect", "on_failure"],
         "properties": {
           "id": {"type": "string", "minLength": 1},

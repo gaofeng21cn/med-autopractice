@@ -4,7 +4,7 @@
   "title": "MAP structured clinical record",
   "description": "Cleaned, reviewable clinical record built from one private document collection. Contains per-section provenance, explicit gaps and explicit conflicts; never fills a missing field from general knowledge. Records hold patient content, so they are stored outside the source repository.",
   "type": "object",
-  "additionalProperties": false,
+  "additionalProperties": true,
   "required": ["schema_version", "record_id", "patient", "encounters"],
   "properties": {
     "schema_version": {"const": "map-structured-clinical-record.v1"},

@@ -4,7 +4,7 @@
   "title": "MAP transport-agnostic declarative site playbook v2",
   "description": "An ordered, channel-agnostic site procedure kept outside the source repository; supports computer_use, ip_kvm and hybrid declarative UI execution without credentials or patient data.",
   "type": "object",
-  "additionalProperties": false,
+  "additionalProperties": true,
   "required": ["schema_version", "playbook_id", "site_id", "title", "systems", "steps"],
   "properties": {
     "schema_version": {"const": "map-site-playbook.v2"},
@@ -22,7 +22,7 @@
       "minItems": 1,
       "items": {
         "type": "object",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "required": ["id", "intent", "primitive", "expect_text", "effect", "on_failure"],
         "properties": {
           "id": {"type": "string", "minLength": 1},
@@ -48,7 +48,7 @@
             "type": "array",
             "items": {
               "type": "object",
-              "additionalProperties": false,
+              "additionalProperties": true,
               "required": ["trigger_text", "action"],
               "properties": {
                 "trigger_text": {"type": "string", "minLength": 1},

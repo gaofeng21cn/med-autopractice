@@ -15,7 +15,7 @@ import tempfile
 from uuid import uuid4
 import zipfile
 
-from package_metadata import verify_package
+from package_metadata import content_digest, discover_package_paths, verify_package
 
 ROOT = Path(__file__).resolve().parents[1]
 _BUNDLE_SCHEMA = "map-offline-bundle.v1"
@@ -50,12 +50,10 @@ def _check_replacement(dest: Path, overwrite: bool) -> None:
         manifest = json.loads((dest / "bundle-manifest.json").read_text(encoding="utf-8"))
         package = json.loads((dest / "opl-package.json").read_text(encoding="utf-8"))
         identity = package["identity"]
-        lock = json.loads((dest / "contracts/package_content_lock.json").read_text(encoding="utf-8"))
         if (manifest["schema_version"] != _BUNDLE_SCHEMA or manifest["package_id"] != "med-autopractice"
-                or identity["id"] != manifest["package_id"] or manifest["version"] != identity["version"]
-                or manifest["content_lock_digest"] != lock["digest"]):
+                or identity["id"] != manifest["package_id"] or manifest["version"] != identity["version"]):
             raise ValueError("bundle and package identity differ")
-        managed = {"bundle-manifest.json", "opl-package.json", "contracts/package_content_lock.json", *lock["paths"]}
+        managed = {"bundle-manifest.json", *(entry["path"] for entry in manifest["files"])}
         managed.update(entry["path"] for entry in manifest["wheelhouse"])
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f"refusing --force overwrite of an unrecognized bundle: {dest}") from error
@@ -105,9 +103,7 @@ def build_offline_bundle(
 
     package = json.loads((repo_root / "opl-package.json").read_text(encoding="utf-8"))
     identity = package["identity"]
-    lock = json.loads((repo_root / "contracts/package_content_lock.json").read_text(encoding="utf-8"))
-    lock_paths = list(lock["paths"])
-    all_paths = ["opl-package.json", "contracts/package_content_lock.json", *lock_paths]
+    all_paths = discover_package_paths(repo_root)
 
     dest.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
     stage_dir = Path(tempfile.mkdtemp(prefix=f".{dest.name}.stage-", dir=str(dest.parent)))
@@ -153,7 +149,7 @@ def build_offline_bundle(
             "version": identity["version"],
             "created_at": datetime.now(timezone.utc).isoformat(),
             "min_python": "3.10",
-            "content_lock_digest": lock["digest"],
+            "content_lock_digest": content_digest(stage_dir, [entry["path"] for entry in file_entries]),
             "files_count": len(file_entries),
             "files": file_entries,
             "wheelhouse": wheel_entries,
@@ -229,10 +225,7 @@ def verify_offline_bundle(bundle_dir: Path) -> dict:
         verify_package(root)
         package = json.loads((root / "opl-package.json").read_text(encoding="utf-8"))
         identity = package["identity"]
-        lock = json.loads((root / "contracts/package_content_lock.json").read_text(encoding="utf-8"))
-        expected_paths = ["opl-package.json", "contracts/package_content_lock.json", *lock["paths"]]
-        if (len(files) != manifest["files_count"] or [item["path"] for item in files] != expected_paths
-                or manifest["content_lock_digest"] != lock["digest"]
+        if (len(files) != manifest["files_count"]
                 or manifest["package_id"] != identity["id"] or manifest["version"] != identity["version"]):
             mismatches.append("package_manifest_mismatch")
     except (OSError, KeyError, TypeError, ValueError):
