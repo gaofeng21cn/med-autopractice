@@ -24,12 +24,15 @@
         "skills/map-site-adaptation/SKILL.md"
       ],
       "knowledge_refs": [
-        "agent/knowledge/site-adaptation.md"
+        "agent/knowledge/clinical_note_exemplars.md"
       ],
       "tool_refs": [
         "scripts/map_mcp.py",
         "scripts/clinical_guard_cli.py"
-      ]
+      ],
+      "prompt_ref": "agent/prompts/intake_and_deidentification.md",
+      "policy_ref": "agent/policies/clinical-safety-policy.md",
+      "role": "producer"
     },
     {
       "stage_id": "clinical_record_structuring",
@@ -45,12 +48,15 @@
         "skills/med-autopractice/SKILL.md"
       ],
       "knowledge_refs": [
-        "agent/knowledge/clinical-record-review.md"
+        "agent/knowledge/clinical_note_exemplars.md"
       ],
       "tool_refs": [
         "scripts/structure_record.py",
         "scripts/clinical_guard_cli.py"
-      ]
+      ],
+      "prompt_ref": "agent/prompts/clinical_record_structuring.md",
+      "policy_ref": "agent/policies/clinical-safety-policy.md",
+      "role": "producer"
     },
     {
       "stage_id": "order_and_note_proposal",
@@ -66,12 +72,15 @@
         "skills/med-autopractice/SKILL.md"
       ],
       "knowledge_refs": [
-        "agent/knowledge/clinical-record-review.md"
+        "agent/knowledge/clinical_note_exemplars.md"
       ],
       "tool_refs": [
         "scripts/map_runtime.py",
         "scripts/map_mcp.py"
-      ]
+      ],
+      "prompt_ref": "agent/prompts/order_and_note_proposal.md",
+      "policy_ref": "agent/policies/clinical-safety-policy.md",
+      "role": "producer"
     },
     {
       "stage_id": "physician_review_and_reconcile",
@@ -87,12 +96,27 @@
         "skills/med-autopractice/SKILL.md"
       ],
       "knowledge_refs": [
-        "agent/knowledge/site-adaptation.md"
+        "agent/knowledge/clinical_note_exemplars.md"
       ],
       "tool_refs": [
         "scripts/map_runtime.py",
         "scripts/map_mcp.py"
-      ]
+      ],
+      "prompt_ref": "agent/prompts/physician_review_and_reconcile.md",
+      "policy_ref": "agent/policies/clinical-safety-policy.md",
+      "role": "reviewer"
     }
-  ]
+  ],
+  "execution_tracks": {
+    "express_soap_structuring": [
+      "clinical_record_structuring",
+      "order_and_note_proposal"
+    ],
+    "full_clinical_reconcile": [
+      "intake_and_deidentification",
+      "clinical_record_structuring",
+      "order_and_note_proposal",
+      "physician_review_and_reconcile"
+    ]
+  }
 }

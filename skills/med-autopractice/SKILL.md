@@ -39,3 +39,9 @@ description: 使用 Med Auto Practice（MAP）开始或恢复医生主导的临�
 ## 确定性偏移与修饰核验
 
 病历结构化后与入库前，可运行 `python3 scripts/clinical_guard_cli.py verify-spans --note <原文> --items <抽取JSON>` 核验字符偏移（Span Grounding）、“否认/待排/既往/家族史”临床修饰冲突及 ICD-10 编码语法；长 FHIR Bundle 使用 `python3 scripts/clinical_guard_cli.py trim-fhir --bundle <JSON>` 裁剪冗余字段。
+
+## Elastic Execution Tracks & Inline Span Guard (v2.1)
+
+- **Express SOAP Structuring (`express_soap_structuring`)**: For standalone clinical note structuring and SOAP drafting over plain text/JSON, run `clinical_record_structuring` -> `order_and_note_proposal` with `agent/knowledge/clinical_note_exemplars.md` and inline `python3 scripts/clinical_guard_cli.py` verification.
+- **Full Clinical Reconcile (`full_clinical_reconcile`)**: Run all 4 stages (`intake_and_deidentification` -> `clinical_record_structuring` -> `order_and_note_proposal` -> `physician_review_and_reconcile`).
+- **Zero-Dependency Floor**: Operates offline on plain clinical notes with zero mandatory FHIR/HIS/Persona dependencies; opportunistically activates FHIR bundle trimming and site adaptation (`skills/map-site-adaptation/SKILL.md`) when hospital endpoints are configured.
