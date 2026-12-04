@@ -2,7 +2,7 @@
   "schema_version": "opl.package.v2",
   "identity": {
     "id": "med-autopractice",
-    "version": "0.1.9",
+    "version": "0.1.10",
     "intent": "extension",
     "name": {
       "zh-CN": "Med Auto Practice",
@@ -49,7 +49,10 @@
         "path": "./skills/map-site-adaptation",
         "exposure": "default"
       }
-    ]
+    ],
+    "agent": {
+      "stages_ref": "./agent/stages/manifest.json"
+    }
   },
   "distribution": {
     "oci": "ghcr.io/gaofeng21cn/one-person-lab-packages/med-autopractice",

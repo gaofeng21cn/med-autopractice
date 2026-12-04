@@ -1,0 +1,98 @@
+{
+  "surface_kind": "opl_stage_manifest",
+  "version": 1,
+  "target_domain_id": "med-autopractice",
+  "owner": "med-autopractice",
+  "progress_first_policy": {
+    "physician_signoff_required": true,
+    "pended_orders_only": true,
+    "phi_deidentification_before_external_model": true
+  },
+  "stages": [
+    {
+      "stage_id": "intake_and_deidentification",
+      "stage_kind": "intake",
+      "title": "Site Intake & Local PHI Guard",
+      "display_names": {
+        "zh-CN": "资料采集与本地隐私脱敏",
+        "en-US": "Site Intake & Local PHI Guard"
+      },
+      "summary": "接入院内授权来源或已有采集包，在字符串归一化前锁定字符偏移并完成本地 PHI 隐私脱敏。",
+      "goal": "Prepare authorized clinical source records, trim bloated FHIR bundles, and enforce phi_guard de-identification.",
+      "skill_refs": [
+        "skills/med-autopractice/SKILL.md",
+        "skills/map-site-adaptation/SKILL.md"
+      ],
+      "knowledge_refs": [
+        "agent/knowledge/site-adaptation.md"
+      ],
+      "tool_refs": [
+        "scripts/map_mcp.py",
+        "scripts/clinical_guard_cli.py"
+      ]
+    },
+    {
+      "stage_id": "clinical_record_structuring",
+      "stage_kind": "structuring",
+      "title": "Span-Grounded Record Structuring",
+      "display_names": {
+        "zh-CN": "原文锚定病历结构化",
+        "en-US": "Span-Grounded Record Structuring"
+      },
+      "summary": "将采集资料整理为带原文起止偏移的结构化病历与问题清单，自动识别否认、待排、既往与家族史修饰态。",
+      "goal": "Structure clinical records while verifying exact character spans, ConText modifiers, and ICD-10 code syntax.",
+      "skill_refs": [
+        "skills/med-autopractice/SKILL.md"
+      ],
+      "knowledge_refs": [
+        "agent/knowledge/clinical-record-review.md"
+      ],
+      "tool_refs": [
+        "scripts/structure_record.py",
+        "scripts/clinical_guard_cli.py"
+      ]
+    },
+    {
+      "stage_id": "order_and_note_proposal",
+      "stage_kind": "authoring",
+      "title": "Clinical Note & Pended Order Proposal",
+      "display_names": {
+        "zh-CN": "病程与待签医嘱提案",
+        "en-US": "Clinical Note & Pended Order Proposal"
+      },
+      "summary": "基于经核验的患者快照生成版本化病程草稿或医嘱变更提案，附完整临床依据与缺失问题提示。",
+      "goal": "Generate versioned clinical note or order proposals strictly staged as pended drafts awaiting physician review.",
+      "skill_refs": [
+        "skills/med-autopractice/SKILL.md"
+      ],
+      "knowledge_refs": [
+        "agent/knowledge/clinical-record-review.md"
+      ],
+      "tool_refs": [
+        "scripts/map_runtime.py",
+        "scripts/map_mcp.py"
+      ]
+    },
+    {
+      "stage_id": "physician_review_and_reconcile",
+      "stage_kind": "handoff",
+      "title": "Physician Sign-Off & Target Reconcile",
+      "display_names": {
+        "zh-CN": "医生审签与目标系统回读核对",
+        "en-US": "Physician Sign-Off & Target Reconcile"
+      },
+      "summary": "由有资质医生对精确提案版本审签后提交至待签草稿箱，并独立回读目标系统状态与截图证据。",
+      "goal": "Submit physician-approved exact proposal version and independently reconcile target EHR/HIS readback state.",
+      "skill_refs": [
+        "skills/med-autopractice/SKILL.md"
+      ],
+      "knowledge_refs": [
+        "agent/knowledge/site-adaptation.md"
+      ],
+      "tool_refs": [
+        "scripts/map_runtime.py",
+        "scripts/map_mcp.py"
+      ]
+    }
+  ]
+}
