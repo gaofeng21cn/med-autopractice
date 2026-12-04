@@ -2,7 +2,7 @@
   "schema_version": "opl.package.v2",
   "identity": {
     "id": "med-autopractice",
-    "version": "0.1.11",
+    "version": "0.1.12",
     "intent": "extension",
     "name": {
       "zh-CN": "Med Auto Practice",
