@@ -193,7 +193,10 @@ class FHIRClinicalSystemTests(unittest.TestCase):
                 else:
                     self._send(404, {"error": "unknown put"})
 
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        try:
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        except PermissionError:
+            self.skipTest("loopback socket blocked in sandbox")
         state["base_url"] = f"http://127.0.0.1:{srv.server_address[1]}/fhir"
         thread = threading.Thread(target=srv.serve_forever, daemon=True)
         thread.start()

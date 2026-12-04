@@ -408,7 +408,10 @@ class Phase3ToolingAndProtocolsTests(unittest.TestCase):
                 else:
                     self._send(404, {"error": "unknown post"})
 
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), MockProtocolHandler)
+        try:
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), MockProtocolHandler)
+        except PermissionError:
+            self.skipTest("loopback socket blocked in sandbox")
         thread = threading.Thread(target=srv.serve_forever, daemon=True)
         thread.start()
         try:

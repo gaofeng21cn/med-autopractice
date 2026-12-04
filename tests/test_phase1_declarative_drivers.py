@@ -458,7 +458,10 @@ class DeclarativeSiteAndDriversTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(b'{"ok": true}')
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        except PermissionError:
+            self.skipTest("loopback socket blocked in sandbox")
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
