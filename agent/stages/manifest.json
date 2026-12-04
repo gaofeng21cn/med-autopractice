@@ -32,6 +32,9 @@
       ],
       "prompt_ref": "agent/prompts/intake_and_deidentification.md",
       "policy_ref": "agent/policies/clinical-safety-policy.md",
+      "policy_refs": [
+        "agent/policies/clinical-safety-policy.md"
+      ],
       "role": "producer"
     },
     {
@@ -56,6 +59,9 @@
       ],
       "prompt_ref": "agent/prompts/clinical_record_structuring.md",
       "policy_ref": "agent/policies/clinical-safety-policy.md",
+      "policy_refs": [
+        "agent/policies/clinical-safety-policy.md"
+      ],
       "role": "producer"
     },
     {
@@ -80,6 +86,9 @@
       ],
       "prompt_ref": "agent/prompts/order_and_note_proposal.md",
       "policy_ref": "agent/policies/clinical-safety-policy.md",
+      "policy_refs": [
+        "agent/policies/clinical-safety-policy.md"
+      ],
       "role": "producer"
     },
     {
@@ -104,6 +113,9 @@
       ],
       "prompt_ref": "agent/prompts/physician_review_and_reconcile.md",
       "policy_ref": "agent/policies/clinical-safety-policy.md",
+      "policy_refs": [
+        "agent/policies/clinical-safety-policy.md"
+      ],
       "role": "reviewer"
     }
   ],

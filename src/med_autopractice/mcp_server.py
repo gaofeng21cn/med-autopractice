@@ -455,3 +455,59 @@ class MAPMCPServer:
         if self._http_thread is not None:
             self._http_thread.join(timeout=2.0)
             self._http_thread = None
+
+
+def has_official_mcp_sdk() -> bool:
+    """Return True when the official Python `mcp` SDK (`FastMCP`) is available."""
+    try:
+        from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]  # noqa: F401
+        return True
+    except ModuleNotFoundError:
+        return False
+
+
+def build_fastmcp_server(
+    runtime: TaskRuntime,
+    *,
+    site_dir: Path | None = None,
+    repo_root: Path = ROOT,
+    fastmcp_cls: type[Any] | None = None,
+) -> Any | None:
+    """Opportunistically mount MAP tools & review UI resource onto official `FastMCP`.
+
+    Returns `None` cleanly in bare L0 environments where `mcp` is not installed,
+    allowing callers (`scripts/map_mcp.py` or tests) to fall back to `MAPMCPServer`.
+    """
+    cls = fastmcp_cls
+    if cls is None:
+        try:
+            from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
+            cls = FastMCP
+        except ModuleNotFoundError:
+            return None
+
+    core = MAPMCPServer(runtime, site_dir=site_dir, repo_root=repo_root)
+    mcp_app = cls("med-autopractice")
+
+    for spec in core.list_tools():
+        tool_name = str(spec["name"])
+        tool_desc = str(spec.get("description") or "")
+
+        def _make_tool_fn(bound_name: str):
+            def _invoke(**kwargs: Any) -> dict[str, Any]:
+                res = core.call_tool(bound_name, kwargs)
+                if res.get("isError"):
+                    msg = (res.get("content") or [{}])[0].get("text", "tool error")
+                    raise RuntimeError(str(msg))
+                return dict(res.get("structuredContent") or res)
+            _invoke.__name__ = bound_name
+            return _invoke
+
+        mcp_app.tool(name=tool_name, description=tool_desc)(_make_tool_fn(tool_name))
+
+    @mcp_app.resource(REVIEW_UI_URI)
+    def review_card_resource() -> str:
+        payload = core.read_resource(REVIEW_UI_URI)
+        return str(payload["contents"][0]["text"])
+
+    return mcp_app

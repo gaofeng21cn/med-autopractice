@@ -1,6 +1,12 @@
-"""Built-in Computer Use and IP KVM channel drivers."""
+"""Built-in Computer Use, External CUA MCP, and IP KVM channel drivers."""
 
 from med_autopractice.adapters.drivers.browser_cdp import BrowserCDPDriver
+from med_autopractice.adapters.drivers.cua_mcp_driver import (
+    CuaMcpToolCaller,
+    DEFAULT_TOOL_MAP,
+    DSH_CUA_TOOL_MAP,
+    ExternalCuaMcpDriver,
+)
 from med_autopractice.adapters.drivers.desktop_win import WindowsUIADriver
 from med_autopractice.adapters.drivers.kvm_driver import (
     GLKVMNativeTransport,
@@ -24,7 +30,11 @@ __all__ = [
     "CallableOCREngine",
     "ChineseEntryUnqualifiedError",
     "ClipboardRelayStrategy",
+    "CuaMcpToolCaller",
+    "DEFAULT_TOOL_MAP",
+    "DSH_CUA_TOOL_MAP",
     "DraftOnlyFallbackStrategy",
+    "ExternalCuaMcpDriver",
     "GLKVMNativeTransport",
     "KVMTransport",
     "KVMUIDriver",
