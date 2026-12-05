@@ -101,7 +101,7 @@ python3 scripts/site_playbook.py --survey "$map_site_dir/survey.json" \
 
 ## 可复用知识的公共来源入口
 
-跨站点的操作和复核方法由 MAP 维护在随包的[产品知识目录](../contracts/durable_knowledge_catalog.json)。Codex 的两个 Skill 按任务直接读取正文，也可用 `opl pack inspect <MAP 包根> --json` 核对已安装的 MAP 包元信息。更新正文时同步更新目录记录的摘要和 `contracts/package_content_lock.json` 内容锁。
+跨站点的通用操作和复核方法由 MAP 维护在随包的 `agent/knowledge/` 目录与主/适配 Skill 中；Codex 的两个 Skill 按任务直接读取本地最新正文，也可通过 `opl pack inspect <MAP 包根> --json` 核对已安装的 MAP 包元信息（遵循 `opl.package.v2` 零本地文件哈希锁原则）。
 
 部署操作 JSON 由站点维护。工作区或项目的制度说明、医学资料和其他私有知识通过 Framework v2 工作区来源绑定。`scripts/map_knowledge.py` 是无本地存储的 CLI 薄入口，封装 `opl workspace sources|snapshot|writeback` 命令。可用 `OPL_BIN` 指定 Framework 的确切可执行文件。
 

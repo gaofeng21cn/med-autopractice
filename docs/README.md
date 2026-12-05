@@ -23,7 +23,6 @@
 ## 验证入口
 
 ```bash
-python3 scripts/package_metadata.py --write-lock
 python3 scripts/public_release_check.py
 python3 scripts/project_status.py --json
 python3 scripts/site_plan.py revise_orders

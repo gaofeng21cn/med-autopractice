@@ -83,7 +83,7 @@ playbook 记录“在这套界面里怎么走”，医学判断和业务流程�
 | 某部署的界面路径与操作步骤 | 门户登录、角色科室选择、患者列表筛选、右键菜单入口 | 私有 playbook（仓库外） |
 | 某部署的事实、版本、权限范围 | 使用的产品与版本、账号可见科室、菜单实际内容 | 私有现场档案 `site-systems.md`、`site-survey.json` |
 | 通用合同、校验规则、工具 | playbook/survey 的 schema、只读计划器、状态机 | MAP 源码仓库 |
-| 可复用的临床操作经验 | 核对就诊、确认查询覆盖、检查回读对象 | [随包产品知识目录](../contracts/durable_knowledge_catalog.json) |
+| 可复用的临床操作经验 | 核对就诊、确认查询覆盖、检查回读对象 | `agent/knowledge/` 与 `skills/map-site-adaptation/SKILL.md`（通过 OPL 统一知识入口消费） |
 | 临床能力是否开放 | 某能力是否通过资格 | `contracts/capabilities.json`，逐项、附证据 |
 
 沉淀的触发点：一次操作成功后、一次故障定位后、一次“手册与实际不符”发现后。写 playbook 步骤时同步写 `expect_text`——它是下次执行时的自检点，也是判断界面是否改版的依据。权限、版本或分辨率变化时，把受影响步骤标 `revoked` 而不是删除，保留“为什么改”的依据。

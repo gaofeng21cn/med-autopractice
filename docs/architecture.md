@@ -33,15 +33,13 @@ MAP 可独立安装和由 Codex 调用，同时遵循 [OPL Agent Apps 标准](ht
 
 ### 软件管理与临床资格
 
-`opl-package.json` 持有软件包身份、版本、展示文案和内容锁。OPL 软件中心与 Codex 使用相同的 `med-autopractice` 安装 ID。公开 GitHub `main` 是开发主线，带注释的版本标签锁定发布源码。
+`opl-package.json`（`opl.package.v2`）持有软件包身份、版本、多语言展示文案与声明式阶段导出，以无锁编辑态支持本地源码调试。OPL 软件中心与 Codex 使用相同的 `med-autopractice` 安装 ID。公开 GitHub `main` 是开发主线，带注释的版本标签锁定发布源码。
 
-OPL Framework 从标签对应的提交生成安装包清单，将公开 OCI 制品发布到 `ghcr.io/gaofeng21cn/one-person-lab-packages/med-autopractice`。软件中心按版本及摘要获取，开发者源码调试可通过 `opl pack link . --json` 挂载。用 `python3 scripts/project_status.py --json` 查看当前安装的身份和内容完整性。
+OPL Framework 从标签对应的提交构建不可变 OCI 制品并发布到 `ghcr.io/gaofeng21cn/one-person-lab-packages/med-autopractice`。软件中心按版本及 OCI 摘要校验获取，开发者源码调试可通过 `opl pack link . --json` 挂载，并用 `python3 scripts/project_status.py --json` 查看当前安装状态。
 
 `visibility=public` 表示软件公开分发。各院保管自己的连接和凭证，并按具体工作流记录验收结果。
 
-插件包含 MAP 主 Skill、医院适配 Skill、Python 代码、脚本、通用合同与相关文档。两个 Skill 都从自身插件根定位资源。显式 `MAP_SOURCE_ROOT` 可用于开发源码。院内 profile、患者资料和任务库位于包外，卸载插件只移除软件载体，原生管理器不负责删除这些业务资料。管理界面分别显示软件状态与临床能力状态。
-
-代码或合同发生变化后，维护者审阅 `contracts/package_content_lock.json` 的路径清单并执行 `python3 scripts/package_metadata.py --write-lock`（使用标准 SHA-256 哈希）更新内容摘要，再运行项目检查及相关测试。消费方以 Package ID、版本、精确源内容和 native readback 判断同一安装对象。
+包内包含 MAP 主 Skill、医院适配 Skill、Python 代码、脚本、通用合同与相关文档。院内 profile、患者资料和任务库严格位于包外；卸载包只移除软件载体，不触碰院外业务资料。代码或契约更新后，运行 `python3 scripts/public_release_check.py`、`python3 scripts/project_status.py --json` 与完整测试套件完成验证。
 
 ### 与 OPL 统一知识来源的边界
 
