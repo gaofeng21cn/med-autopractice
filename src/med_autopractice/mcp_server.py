@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import inspect
 import json
 from pathlib import Path
 import sys
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REVIEW_UI_URI = "ui://med-autopractice/review-card"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _MCP_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
+MAX_RPC_BODY_BYTES = 4 * 1024 * 1024
 
 
 def _read_server_version() -> str:
@@ -127,13 +129,14 @@ class MAPMCPServer:
                 "generator_ref": {"type": "string"},
                 "knowledge_refs": {"type": "array", "items": {"type": "string"}},
             }, ["task_id"], meta=card_meta),
-            _tool_spec("map_submit_task", "Submit clinician-approved proposal digest + snapshot revision.", {
+            _tool_spec("map_submit_task", "Submit clinician-approved proposal digest + snapshot/facts revision.", {
                 "task_id": {"type": "string"},
                 "clinician_id": {"type": "string"},
                 "proposal_digest": {"type": "string"},
                 "snapshot_revision": {"type": "string"},
+                "facts_revision": {"type": "string"},
                 "notes": {"type": "string"},
-            }, ["task_id", "clinician_id", "proposal_digest", "snapshot_revision"], meta=card_meta),
+            }, ["task_id", "clinician_id", "proposal_digest"], meta=card_meta),
             _tool_spec("map_review_task", "Record clinician acceptance or rejection after readback.", {
                 "task_id": {"type": "string"},
                 "clinician_id": {"type": "string"},
@@ -268,7 +271,9 @@ class MAPMCPServer:
 
     def _tool_submit_task(self, args: dict[str, Any]) -> dict[str, Any]:
         task_id = str(args["task_id"])
-        facts_rev = str(args.get("facts_revision") or args["snapshot_revision"])
+        facts_rev = str(args.get("facts_revision") or args.get("snapshot_revision") or "").strip()
+        if not facts_rev:
+            raise ValueError("map_submit_task requires snapshot_revision or facts_revision")
         approval = ClinicianApproval(
             task_id=task_id,
             clinician_id=str(args["clinician_id"]),
@@ -325,11 +330,17 @@ class MAPMCPServer:
             }
 
     def handle_rpc(self, request: dict[str, Any]) -> dict[str, Any] | None:
+        if not isinstance(request, dict) or request.get("jsonrpc") not in (None, "2.0"):
+            msg_id = request.get("id") if isinstance(request, dict) else None
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32600, "message": "Invalid Request"}}
         msg_id = request.get("id")
         method = request.get("method")
-        params = request.get("params") or {}
+        raw_params = request.get("params")
         if not isinstance(method, str):
             return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32600, "message": "Invalid Request"}}
+        if raw_params is not None and not isinstance(raw_params, dict):
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": "Invalid params: expected object"}}
+        params = raw_params or {}
         if method.startswith("notifications/"):
             return None
 
@@ -416,7 +427,14 @@ class MAPMCPServer:
                 if self.path not in {"/", "/mcp"}:
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return
-                length = int(self.headers.get("Content-Length", "0") or 0)
+                try:
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                except ValueError:
+                    self.send_error(HTTPStatus.BAD_REQUEST)
+                    return
+                if length < 0 or length > MAX_RPC_BODY_BYTES:
+                    self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE if length > MAX_RPC_BODY_BYTES else HTTPStatus.BAD_REQUEST)
+                    return
                 raw = self.rfile.read(length) if length > 0 else b"{}"
                 try:
                     req = json.loads(raw.decode("utf-8"))
@@ -445,7 +463,8 @@ class MAPMCPServer:
         if self._http_server is None:
             raise RuntimeError("MCP HTTP server is not started")
         host, port = self._http_server.server_address[:2]
-        return f"http://{host}:{port}/mcp"
+        host_fmt = f"[{host}]" if ":" in str(host) and not str(host).startswith("[") else str(host)
+        return f"http://{host_fmt}:{port}/mcp"
 
     def stop_http(self) -> None:
         if self._http_server is not None:
@@ -489,21 +508,48 @@ def build_fastmcp_server(
     core = MAPMCPServer(runtime, site_dir=site_dir, repo_root=repo_root)
     mcp_app = cls("med-autopractice")
 
+    py_type_map: dict[str, Any] = {
+        "string": str,
+        "integer": int,
+        "boolean": bool,
+        "object": dict[str, Any],
+        "array": list[Any],
+    }
+
     for spec in core.list_tools():
         tool_name = str(spec["name"])
         tool_desc = str(spec.get("description") or "")
+        schema = spec.get("inputSchema") or {}
+        props = schema.get("properties") or {}
+        req_set = set(schema.get("required") or [])
 
-        def _make_tool_fn(bound_name: str):
+        def _make_tool_fn(bound_name: str, bound_props: dict[str, Any], bound_req: set[str]):
             def _invoke(**kwargs: Any) -> dict[str, Any]:
-                res = core.call_tool(bound_name, kwargs)
+                clean_args = {k: v for k, v in kwargs.items() if v is not None}
+                res = core.call_tool(bound_name, clean_args)
                 if res.get("isError"):
                     msg = (res.get("content") or [{}])[0].get("text", "tool error")
                     raise RuntimeError(str(msg))
                 return dict(res.get("structuredContent") or res)
+
+            params_sig: list[inspect.Parameter] = []
+            annotations: dict[str, Any] = {"return": dict[str, Any]}
+            ordered_names = [k for k in bound_props if k in bound_req] + [k for k in bound_props if k not in bound_req]
+            for pname in ordered_names:
+                p_type = py_type_map.get(str((bound_props[pname] or {}).get("type")), Any)
+                if pname in bound_req:
+                    params_sig.append(inspect.Parameter(pname, inspect.Parameter.KEYWORD_ONLY, annotation=p_type))
+                    annotations[pname] = p_type
+                else:
+                    opt_type = p_type | None if p_type is not Any else Any
+                    params_sig.append(inspect.Parameter(pname, inspect.Parameter.KEYWORD_ONLY, default=None, annotation=opt_type))
+                    annotations[pname] = opt_type
             _invoke.__name__ = bound_name
+            _invoke.__annotations__ = annotations
+            _invoke.__signature__ = inspect.Signature(params_sig, return_annotation=dict[str, Any])  # type: ignore[attr-defined]
             return _invoke
 
-        mcp_app.tool(name=tool_name, description=tool_desc)(_make_tool_fn(tool_name))
+        mcp_app.tool(name=tool_name, description=tool_desc)(_make_tool_fn(tool_name, props, req_set))
 
     @mcp_app.resource(REVIEW_UI_URI)
     def review_card_resource() -> str:

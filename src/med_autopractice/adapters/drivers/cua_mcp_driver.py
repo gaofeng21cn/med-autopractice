@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -69,15 +70,26 @@ class ExternalCuaMcpDriver:
         if result.get("isError") is True:
             raise UIStateError(f"CUA MCP tool {tool_name!r} failed: {result.get('error') or result.get('content')}")
         structured = result.get("structuredContent")
-        return structured if isinstance(structured, dict) else result
+        if isinstance(structured, dict):
+            return structured
+        content = result.get("content")
+        if isinstance(content, list) and content:
+            first = content[0]
+            if isinstance(first, dict) and first.get("type") == "text" and isinstance(first.get("text"), str):
+                try:
+                    parsed = json.loads(first["text"])
+                    if isinstance(parsed, dict):
+                        return parsed
+                except json.JSONDecodeError:
+                    pass
+        return result
 
     def check_human_interrupt(self) -> None:
         status = self._invoke("interrupt_check", {})
         if status.get("interrupted") is True:
             raise HumanInterruptError("clinician input detected by external CUA host")
 
-    def observe(self, region: tuple[int, int, int, int] | None = None) -> ScreenObservation:
-        self.check_human_interrupt()
+    def _observe_unchecked(self, region: tuple[int, int, int, int] | None = None) -> ScreenObservation:
         payload = self._invoke("observe", {"region": list(region)} if region else {})
         return ScreenObservation(
             frame_id=str(payload.get("frame_id") or f"cua-{uuid4().hex[:8]}"),
@@ -85,6 +97,10 @@ class ExternalCuaMcpDriver:
             captured_at=str(payload.get("captured_at") or datetime.now(timezone.utc).isoformat()),
             metadata=dict(payload.get("metadata") or {"driver": "cua_mcp", "profile": self.server_profile}),
         )
+
+    def observe(self, region: tuple[int, int, int, int] | None = None) -> ScreenObservation:
+        self.check_human_interrupt()
+        return self._observe_unchecked(region=region)
 
     def read_field(
         self,
@@ -162,7 +178,7 @@ class ExternalCuaMcpDriver:
                 if v is not None
             },
         )
-        return self.observe(region=region_hint)
+        return self._observe_unchecked(region=region_hint)
 
     def input_text(
         self,
@@ -175,7 +191,7 @@ class ExternalCuaMcpDriver:
     ) -> ScreenObservation:
         self.check_human_interrupt()
         if subject is not None:
-            obs = self.observe(region=region_hint)
+            obs = self._observe_unchecked(region=region_hint)
             blob = obs.full_text()
             if subject.patient_id not in blob or subject.encounter_id not in blob:
                 raise UIStateError("unique patient and encounter identifiers are not both visible")
@@ -193,7 +209,7 @@ class ExternalCuaMcpDriver:
         readback = payload.get("readback")
         if readback != text:
             raise UIStateError("external CUA readback differs from entered clinical text")
-        return self.observe(region=region_hint)
+        return self._observe_unchecked(region=region_hint)
 
     def extract_table(
         self,
