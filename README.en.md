@@ -40,6 +40,6 @@ Disease cohorts and follow-up are planned around the same way of working.
 
 ## Get started
 
-Install **Med Auto Practice** from the OPL Software Center, or add it directly to Codex. In the public preview, start with records you already have. Ask MAP for a timeline with sources, inconsistencies, and missing information. [Installation guide](docs/getting-started.md) · [Development progress](docs/roadmap.md) · [Documentation index](docs/README.md)
+Install **Med Auto Practice** from OPL Software Center and ask “Walk me through rounds, drafting a progress note, and reviewing it in the synthetic ward.” `map_setup_wizard` initializes the demo site. From a source checkout, run `python3 scripts/map_init.py --tier sandbox` and then `python3 scripts/run_sandbox_his.py --open-browser` to open the dependency-free local workstation. In an authorized test environment, KVM Bridge captures manual teaching events that MAP can turn into a de-identified Playbook outside the repository. [Getting started](docs/getting-started.md)
 
 [Hospital setup & development](docs/hospital-adapters.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0 license](LICENSE)

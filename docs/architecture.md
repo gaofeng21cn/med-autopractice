@@ -10,7 +10,7 @@ Med Auto Practice 在同一个项目内维护医学提案、业务工作流、�
 
 | 层 | 所属项目 | 负责什么 | 不负责什么 |
 |---|---|---|---|
-| 接入通道 | 医院原生接口、集成平台、Computer Use 宿主、可选 glkvm-native | 提供获准的查询、操作、输入与一手结果 | 诊疗判断和医生审批 |
+| 接入通道 | 医院原生接口、集成平台、Computer Use 宿主、可选 kvm-bridge | 提供获准的查询、操作、输入与一手结果 | 诊疗判断和医生审批 |
 | 系统适配 | med-autopractice / adapters | 把“打开这次就诊的检验结果”变成可验证的 HIS/EMR/LIS/PACS 操作 | 决定患者应该接受什么诊疗 |
 | 医学判断 | med-autopractice / medicine | 使用有来源的患者事实和版本化知识产生候选内容与依据；可按能力选用不同模型 | 操作医院系统、批准提案、决定任务完成 |
 | 业务工作流 | med-autopractice / workflows、agent、domain | 定义资料范围和复核门槛，按任务收集事实、提交获准操作、回读、留痕和组织验收 | 自行决定药物、剂量或虚构临床事实 |
@@ -68,7 +68,7 @@ MAP 的可复用方法、制度说明和医学知识引用可以通过 `src/med_
 
 为兼顾医院隔离终端与医生电脑直接部署两类核心现场需求，MAP 的设计遵循以下四项架构决策（各阶段落地状态与院内验收边界见[路线图](roadmap.md)）：
 
-- **ADR-1（双通道并行演进：`computer_use` 理想形态 ∥ `ip_kvm` 物理隔离兜底）**：本机直连（Windows UIA 桌面控件树 + 浏览器 CDP 附着 + 人工即时抢占）作为理想形态，硬件无关 `KVMTransport`（兼容 `glkvm-native`、PiKVM/JetKVM/NanoKVM、VNC/HID 等）作为物理隔离兜底，两者并行建设并共享同一声明式 `PlaybookRunner`、`CompositeClinicalSystem` 混合通道路由与 `TaskEngine` 受控状态机。
+- **ADR-1（双通道并行演进：`computer_use` 理想形态 ∥ `ip_kvm` 物理隔离兜底）**：本机直连（Windows UIA 桌面控件树 + 浏览器 CDP 附着 + 人工即时抢占）作为理想形态，硬件无关 `KVMTransport`（兼容 `kvm-bridge`、PiKVM/JetKVM/NanoKVM、VNC/HID 等）作为物理隔离兜底，两者并行建设并共享同一声明式 `PlaybookRunner`、`CompositeClinicalSystem` 混合通道路由与 `TaskEngine` 受控状态机。
 - **ADR-2（IP KVM 中文长文输入三层策略）**：优先完善**策略 B（纯 HID 键码/输入法分段注入 + 局部 OCR 逐段校对）**作为第一兜底，确保零院方软件侵入；同时提供**策略 A（KVM 协议剪贴板 / 受控局域网中转页）**的可选插件能力按医院策略开启；未通过中文输入资格校验的站点自动执行**策略 C（安全降级 `draft_only`）**，绝不静默写入错字病历。
 - **ADR-3（复核交互对齐 OPL App MiniApp / MCP App 标准形态）**：不建设重型独立 HIS/Web 管理系统，而通过标准 MCP Server（`mcp_server.py`、`scripts/map_mcp.py`）接入宿主，并围绕 **OPL App MiniApp / MCP App** 标准嵌入式形态构建 `review_ui/` 临床复核卡片，在非 OPL 宿主下自动回退至仅绑定 `127.0.0.1` 的一次性 Token 本地视图，严格操作同一 `TaskRuntime` 对象。
 - **ADR-4（临床起草模型双轨并存）**：`medicine/` 层通过 `LLMClinicalProposer` 与 `PHIGuard` 同时支持**院内本地模型直连（`local_trusted`，零 PHI 出网）**与**本地可逆假名化脱敏后调用云端强模型（`pseudonymize_outbound`，按医院策略开启）**，所有输出通过 `medicine/proposals.py` 确定性规则与目录校验拦截幻觉。
@@ -95,7 +95,7 @@ MAP 的可复用方法、制度说明和医学知识引用可以通过 `src/med_
 
 ## 两个仓库怎样组织
 
-设备控制继续由独立的 `glkvm-native` 项目负责；`scripts/kvm_status.py` 优先通过 `opl pack inspect glkvm-native --json` 定位已安装设备包，再回退 `$CODEX_HOME/glkvm-native/installation.json`。Med Auto Practice（MAP）维护临床任务语义、通用适配合同和合成验证，不把任何部署工作区路径写入源码。
+公开基座 [KVM Bridge](https://github.com/gaofeng21cn/kvm-bridge) 管理设备连接、OCR、键鼠和人工接管。MAP 通过标准 MCP 或经过鉴权的回环 HTTP JSON 网关调用。用 `python3 scripts/kvm_status.py` 检查网关状态。MAP 继续持有临床任务、站点 Playbook 和复核证据。
 
 项目入口与运行示例见 [README](../README.md)。Codex 提供对话与复核界面。
 

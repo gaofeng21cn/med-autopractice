@@ -2,19 +2,18 @@
 
 在 OPL 软件中心安装 **Med Auto Practice**，或运行 `opl pack install med-autopractice --json`。安装后打开新对话即可使用 MAP 主 Skill 和医院系统适配 Skill。
 
-## 在 Codex 中加载 MAP
+## 用一句话开始
 
-使用支持 `codex plugin marketplace add` 和 `codex plugin add` 的 Codex CLI。
+在支持 Package MCP 的对话中说「带我体验仿真住院医生站，走一遍查房、写病程和审阅」。MAP 通过 `map_setup_wizard` 初始化合成站点，再引导你打开本地页面。手头已有病历时，也可以直接说「整理手头病历，标出前后冲突和需要补充的资料」。
+
+源码用户可用 Python 3.10+ 启动相同的向导和可视化靶场：
 
 ```sh
-codex plugin marketplace add https://github.com/gaofeng21cn/med-autopractice.git --ref main
-codex plugin add med-autopractice@med-autopractice
-codex plugin list --marketplace med-autopractice --json
+python3 scripts/map_init.py --tier sandbox
+python3 scripts/run_sandbox_his.py --open-browser
 ```
 
-在新会话里可以说「我想从本院测试系统取一项检验结果，帮我看已有的接入条件」。MAP 会检查当前部署，复用已选的连接，并请你补充这项操作实际缺少的信息。手头已有采集包时，直接告诉 MAP 文件位置和你要整理的内容。
-
-开发自己的 fork 时，从已审阅的 checkout 根目录用 `codex plugin marketplace add .` 登记源码。已配置同名 marketplace 时，先用 `codex plugin marketplace list` 确认当前来源再切换。Git 来源可以用 `--ref` 指定已审阅的提交。
+仿真住院医生站只使用 Python 标准库，在本机回环地址运行，页面只含合成数据。点开检验结果后，可让 MAP 从页面的教学事件生成 Playbook。需要接入获准的测试系统时，可从本机 UIA/CDP 或 [KVM Bridge](https://github.com/gaofeng21cn/kvm-bridge) 选择通道，开启教学打点，调用 `map_import_recorded_steps` 将示范步骤脱敏为仓库外的 Playbook。
 
 ## 运行合成病例
 

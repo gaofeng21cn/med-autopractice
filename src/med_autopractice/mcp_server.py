@@ -10,13 +10,15 @@ import json
 from pathlib import Path
 import sys
 import threading
-from typing import Any, IO
+from typing import IO, Any
 from urllib.parse import parse_qs, urlsplit
 
+from med_autopractice.deployment import build_site_runtime
 from med_autopractice.domain.task import ClinicianApproval, SubjectRef, TaskRequest
 from med_autopractice.records.clinical_record import build_record, validate_record
 from med_autopractice.review_ui.renderer import build_review_card_model, render_review_app_html
 from med_autopractice.runtime import TaskRuntime
+from med_autopractice.workflows.onboarding import MAPOnboardingWizard
 from med_autopractice.workflows.site_plan import SiteCatalog
 from med_autopractice.workflows.site_sync import inspect_and_sync_site_pack
 
@@ -31,10 +33,10 @@ def _read_server_version() -> str:
     manifest = ROOT / "agent/manifest.json"
     if manifest.is_file():
         try:
-            return str(json.loads(manifest.read_text(encoding="utf-8")).get("version") or "0.1.5")
+            return str(json.loads(manifest.read_text(encoding="utf-8")).get("version") or "0.2.0")
         except (OSError, ValueError):
             pass
-    return "0.1.5"
+    return "0.2.0"
 
 
 def _tool_spec(
@@ -68,14 +70,18 @@ class MAPMCPServer:
         *,
         site_dir: Path | None = None,
         repo_root: Path = ROOT,
+        config_root: Path | None = None,
     ):
         self.runtime = runtime
         self.site_dir = site_dir.resolve() if site_dir is not None else None
         self.repo_root = repo_root.resolve()
+        self.config_root = config_root.resolve() if config_root is not None else None
         self.version = _read_server_version()
         self._http_server: ThreadingHTTPServer | None = None
         self._http_thread: threading.Thread | None = None
         self._handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+            "map_setup_wizard": self._tool_setup_wizard,
+            "map_import_recorded_steps": self._tool_import_recorded_steps,
             "map_site_status": self._tool_site_status,
             "map_structure_record": self._tool_structure_record,
             "map_start_task": self._tool_start_task,
@@ -88,10 +94,44 @@ class MAPMCPServer:
             "map_cancel_task": self._tool_cancel_task,
         }
 
+    def _wizard(self) -> MAPOnboardingWizard:
+        return MAPOnboardingWizard(config_root=self.config_root, repo_root=self.repo_root)
+
     def list_tools(self) -> list[dict[str, Any]]:
         card_meta = {"ui": {"resourceUri": REVIEW_UI_URI, "visibility": ["model", "app"]}}
         app_visible = {"ui": {"visibility": ["model", "app"]}}
         return [
+            _tool_spec(
+                "map_setup_wizard",
+                "Conversational 4-tier setup wizard: inspect setup, initialize zero-config drafting, spin up synthetic HIS sandbox, or scaffold a hospital site profile outside Git.",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": ["inspect", "init_tier0", "init_sandbox", "init_hospital", "qualify"],
+                    },
+                    "site_id": {"type": "string"},
+                    "channel": {"type": "string", "enum": ["ip_kvm", "browser_cdp", "windows_uia"]},
+                    "ui_pattern": {
+                        "type": "string",
+                        "enum": ["win32_cs", "wpf_workstation", "legacy_web_portal", "modern_spa_his"],
+                    },
+                    "site_dir": {"type": "string"},
+                    "llm_route": {"type": "string", "enum": ["local_trusted", "pseudonymize_outbound"]},
+                },
+            ),
+            _tool_spec(
+                "map_import_recorded_steps",
+                "Import human-demonstrated UI steps from KVM Bridge teaching-tap stream, local visual HIS sandbox, or inline events into a PHI-scrubbed Playbook v2 JSON.",
+                {
+                    "playbook_id": {"type": "string"},
+                    "title": {"type": "string"},
+                    "source": {"type": "string", "enum": ["kvm_bridge", "sandbox_url", "inline"]},
+                    "site_dir": {"type": "string"},
+                    "sandbox_events_url": {"type": "string"},
+                    "events": {"type": "array", "items": {"type": "object"}},
+                    "sensitive_tokens": {"type": "array", "items": {"type": "string"}},
+                },
+            ),
             _tool_spec("map_site_status", "Inspect site deployment pack readiness and dependency plan.", {
                 "site_dir": {"type": "string"},
                 "capability_id": {"type": "string"},
@@ -186,6 +226,51 @@ class MAPMCPServer:
         }
 
     # --- Tool Implementations ---
+    def _tool_setup_wizard(self, args: dict[str, Any]) -> dict[str, Any]:
+        wizard = self._wizard()
+        action = str(args.get("action") or "inspect")
+        explicit_dir = Path(str(args["site_dir"])).expanduser().resolve() if args.get("site_dir") else None
+        if action == "inspect":
+            return wizard.inspect_status()
+        if action == "init_tier0":
+            return wizard.init_tier0_draft()
+        if action == "init_sandbox":
+            res = wizard.init_tier1_sandbox(site_dir=explicit_dir)
+            new_site = Path(str(res["site_dir"]))
+            if self._http_server is None:
+                self.runtime = build_site_runtime(new_site)
+                self.site_dir = new_site
+            return res
+        if action == "init_hospital":
+            site_id = str(args.get("site_id") or "ward-pilot")
+            res = wizard.init_tier2_hospital(
+                site_id,
+                channel=str(args.get("channel") or "ip_kvm"),
+                ui_pattern=str(args.get("ui_pattern") or "win32_cs"),
+                site_dir=explicit_dir,
+                llm_route=str(args.get("llm_route") or "pseudonymize_outbound"),
+            )
+            new_site = Path(str(res["site_dir"]))
+            if self._http_server is None:
+                self.site_dir = new_site
+            return res
+        if action == "qualify":
+            return wizard.qualify_site_status(site_dir=explicit_dir or self.site_dir)
+        raise ValueError(f"unsupported map_setup_wizard action: {action!r}")
+
+    def _tool_import_recorded_steps(self, args: dict[str, Any]) -> dict[str, Any]:
+        wizard = self._wizard()
+        explicit_dir = Path(str(args["site_dir"])).expanduser().resolve() if args.get("site_dir") else self.site_dir
+        return wizard.import_recorded_playbook(
+            playbook_id=str(args.get("playbook_id") or "recorded-read-labs"),
+            title=str(args.get("title") or "人工示范校准操作流程"),
+            source=str(args.get("source") or "kvm_bridge"),
+            site_dir=explicit_dir,
+            events=args.get("events"),
+            sandbox_events_url=args.get("sandbox_events_url"),
+            sensitive_tokens=tuple(args.get("sensitive_tokens") or ()),
+        )
+
     def _tool_site_status(self, args: dict[str, Any]) -> dict[str, Any]:
         target_dir = Path(args["site_dir"]).expanduser().resolve() if args.get("site_dir") else self.site_dir
         if target_dir is None:
@@ -490,13 +575,9 @@ def build_fastmcp_server(
     *,
     site_dir: Path | None = None,
     repo_root: Path = ROOT,
+    config_root: Path | None = None,
     fastmcp_cls: type[Any] | None = None,
 ) -> Any | None:
-    """Opportunistically mount MAP tools & review UI resource onto official `FastMCP`.
-
-    Returns `None` cleanly in bare L0 environments where `mcp` is not installed,
-    allowing callers (`scripts/map_mcp.py` or tests) to fall back to `MAPMCPServer`.
-    """
     cls = fastmcp_cls
     if cls is None:
         try:
@@ -505,7 +586,7 @@ def build_fastmcp_server(
         except ModuleNotFoundError:
             return None
 
-    core = MAPMCPServer(runtime, site_dir=site_dir, repo_root=repo_root)
+    core = MAPMCPServer(runtime, site_dir=site_dir, repo_root=repo_root, config_root=config_root)
     mcp_app = cls("med-autopractice")
 
     py_type_map: dict[str, Any] = {

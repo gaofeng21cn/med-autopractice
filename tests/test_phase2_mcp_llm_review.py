@@ -96,7 +96,7 @@ class Phase2MCPLLMReviewTests(unittest.TestCase):
             self.assertIn("io.modelcontextprotocol/ui", responses[0]["result"]["capabilities"]["extensions"])
             tools = responses[1]["result"]["tools"]
             tool_names = {t["name"] for t in tools}
-            self.assertEqual(len(tool_names), 10)
+            self.assertTrue({"map_setup_wizard", "map_import_recorded_steps"} <= tool_names)
             self.assertIn("map_submit_task", tool_names)
             self.assertIn("map_cancel_task", tool_names)
             submit_tool = next(t for t in tools if t["name"] == "map_submit_task")

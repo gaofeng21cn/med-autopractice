@@ -48,7 +48,8 @@ class PilotReadinessOfflineBundleTests(unittest.TestCase):
             )
             mcp_resps = [json.loads(line) for line in mcp_proc.stdout.strip().splitlines() if line.strip()]
             self.assertIn("io.modelcontextprotocol/ui", mcp_resps[0]["result"]["capabilities"]["extensions"])
-            self.assertEqual(len(mcp_resps[1]["result"]["tools"]), 10)
+            tools = {tool["name"] for tool in mcp_resps[1]["result"]["tools"]}
+            self.assertTrue({"map_setup_wizard", "map_import_recorded_steps"} <= tools)
 
             # Execute dual-pilot workflows strictly from bundle_dir/src
             runner_script = tmp_dir / "pilot_runner.py"

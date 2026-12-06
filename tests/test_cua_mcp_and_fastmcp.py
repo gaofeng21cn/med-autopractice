@@ -101,7 +101,9 @@ class CuaMcpAndFastMcpTests(unittest.TestCase):
             app = build_fastmcp_server(rt, fastmcp_cls=StubFastMCP)
             self.assertIsNotNone(app)
             self.assertEqual(app.name, "med-autopractice")
-            self.assertEqual(len(registered_tools), 10)
+            self.assertEqual(len(registered_tools), 12)
+            self.assertIn("map_setup_wizard", registered_tools)
+            self.assertIn("map_import_recorded_steps", registered_tools)
             self.assertIn("map_site_status", registered_tools)
             self.assertIn(REVIEW_UI_URI, registered_resources)
 

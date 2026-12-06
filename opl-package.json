@@ -2,7 +2,7 @@
   "schema_version": "opl.package.v2",
   "identity": {
     "id": "med-autopractice",
-    "version": "0.1.12",
+    "version": "0.2.0",
     "intent": "extension",
     "name": {
       "zh-CN": "Med Auto Practice",
@@ -20,6 +20,11 @@
     "license": "Apache-2.0",
     "icon": "assets/branding/medautopractice-logo.png",
     "repository": "https://github.com/gaofeng21cn/med-autopractice.git",
+    "default_prompts": [
+      "整理手头病历，标出前后冲突和需要补充的资料。",
+      "带我体验仿真住院医生站，走一遍查房、写病程和审阅。",
+      "引导我接入本院测试系统，先验证一项只读操作。"
+    ],
     "routing_summary": {
       "zh-CN": "告诉 MAP 想完成哪项临床工作。它可以整理已有病历、恢复待审任务，或检查本院配置并协助验证所需的系统操作。",
       "en-US": "Tell MAP what you want to do. It can structure records you have, resume a task under review, or check your site configuration and help verify the operation you need."
@@ -48,6 +53,14 @@
         "id": "map-site-adaptation",
         "path": "./skills/map-site-adaptation",
         "exposure": "default"
+      }
+    ],
+    "mcp_servers": [
+      {
+        "id": "med-autopractice",
+        "transport": "stdio",
+        "command": "python3",
+        "args": ["./scripts/map_mcp.py"]
       }
     ],
     "agent": {

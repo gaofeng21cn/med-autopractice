@@ -2,7 +2,7 @@
 
 Decouples clinical EHR/HIS screen workflows from OS-specific hardware packages by
 routing observations, actions, readback-verified text entry, and screenshots through
-any standard MCP/CUA host surface (e.g. `dsh-cua`, `cua-driver`, `glkvm-native`).
+any standard MCP/CUA host surface (e.g. `dsh-cua`, `cua-driver`, `kvm-bridge`).
 """
 
 from __future__ import annotations

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Check tracked text and reachable Git history for disclosure risks via Framework CLI."""
+"""Check tracked text and reachable Git history for disclosure risks."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -25,8 +26,18 @@ _RULES = {
         r"\b(?:10\.(?:\d{1,3}\.){2}|192\.168\.\d{1,3}\.|"
         r"172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.)\d{1,3}\b"
     ),
-    "personal workspace path": re.compile(r"/Users/[\w.-]+/workspace/"),
+    "personal workspace path": re.compile(r"/(?:Users|home)/(?!example|demo|user\b)[\w.-]+/|[A-Za-z]:\\Users\\(?!example|demo|user\b)[^\\]+\\"),
     "private package reference": re.compile(r"ghcr\.io/[^/\s]+/[^/\s]+-private-packages/", re.I),
+    "hospital HIS vendor or product name": re.compile(
+        r"\u4e1c\u8f6f|\u536b\u5b81\u5065\u5eb7|\u521b\u4e1a\u6167\u5eb7|\u5609\u548c\u7f8e\u5eb7|\u4e1c\u534e\u533b\u4e3a|\x52\x65\x61\x6c\x4f\x6e\x65|\x57\x69\x6e\x6e\x69\x6e\x67\x48\x49\x53"
+    ),
+    "enrolled device serial": re.compile(
+        r"""(?i)["'](?:device_serial|hardware_serial)["']\s*:\s*["']"""
+        r"(?!REPLACE_|DEMO|EXAMPLE|SYNTH|MOCK|TEST)[A-Z0-9][A-Z0-9_-]{7,}"
+    ),
+    "enrolled KVM hardware hostname": re.compile(
+        r"\bGL-RM10-(?!demo\b|example\b|synth\b)[A-Za-z0-9_-]+\b"
+    ),
 }
 _PRIVATE_PATH = re.compile(
     r"(?:^|/)(?:\.env(?:\.[^/]+)?|credentials|secrets|patients?|captures|logs|"
@@ -35,21 +46,6 @@ _PRIVATE_PATH = re.compile(
     r"\.(?:local\.json|sqlite3?|db|p12|pfx|key)$",
     re.I,
 )
-
-
-def resolve_opl_bin() -> str | None:
-    env_bin = os.environ.get("OPL_BIN", "").strip()
-    if env_bin:
-        return env_bin
-    fw_root = os.environ.get("OPL_FRAMEWORK_ROOT", "").strip()
-    if fw_root:
-        candidate = Path(fw_root) / "bin" / "opl"
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    sibling = ROOT.parent / "one-person-lab" / "bin" / "opl"
-    if sibling.is_file() and os.access(sibling, os.X_OK):
-        return str(sibling)
-    return shutil.which("opl")
 
 
 def _git(*args: str) -> bytes:
@@ -67,6 +63,8 @@ def _reviewed_binary_paths() -> set[str]:
 def _check_file(path: str, data: bytes, reviewed_images: set[str]) -> list[str]:
     if _PRIVATE_PATH.search(path):
         return [f"{path}: private file path"]
+    if path.endswith(_FORBIDDEN_SUFFIXES) or any(p in _FORBIDDEN_DIRS for p in Path(path).parts):
+        return [f"{path}: cache or install byproduct tracked in Git"]
     if path in reviewed_images and data.startswith(b"\x89PNG\r\n\x1a\n"):
         return []
     try:
@@ -83,35 +81,51 @@ def _check_file(path: str, data: bytes, reviewed_images: set[str]) -> list[str]:
     ]
 
 
-def _fallback_check() -> int:
-    byproducts: list[str] = []
-    for current_root, dirs, files in os.walk(ROOT):
+def _clean_local_caches() -> None:
+    for current_root, dirs, files in os.walk(ROOT, topdown=False):
         rel_root = Path(current_root).relative_to(ROOT)
         if rel_root.parts and rel_root.parts[0] in _EXCLUDED_ROOTS:
-            dirs[:] = []
             continue
-        kept_dirs: list[str] = []
-        for name in dirs:
-            if name in _EXCLUDED_ROOTS:
-                continue
-            rel = (rel_root / name).as_posix() if rel_root != Path(".") else name
-            if name in _FORBIDDEN_DIRS or name.endswith(_FORBIDDEN_SUFFIXES):
-                byproducts.append(rel)
-                continue
-            kept_dirs.append(name)
-        dirs[:] = kept_dirs
         for name in files:
-            if name.endswith(_FORBIDDEN_SUFFIXES):
+            if name.endswith((".pyc", ".pyo")):
+                (Path(current_root) / name).unlink(missing_ok=True)
+        for name in dirs:
+            if name in {"__pycache__", ".pytest_cache"}:
+                shutil.rmtree(Path(current_root) / name, ignore_errors=True)
+
+
+def run_check(*, strict_worktree_caches: bool = False, clean_caches: bool = False) -> int:
+    if clean_caches:
+        _clean_local_caches()
+    if strict_worktree_caches:
+        byproducts: list[str] = []
+        for current_root, dirs, files in os.walk(ROOT):
+            rel_root = Path(current_root).relative_to(ROOT)
+            if rel_root.parts and rel_root.parts[0] in _EXCLUDED_ROOTS:
+                dirs[:] = []
+                continue
+            kept_dirs: list[str] = []
+            for name in dirs:
+                if name in _EXCLUDED_ROOTS:
+                    continue
                 rel = (rel_root / name).as_posix() if rel_root != Path(".") else name
-                byproducts.append(rel)
-    if byproducts:
-        for item in sorted(byproducts):
-            print(f"{item}: cache or install byproduct present", file=sys.stderr)
-        return 3
+                if name in _FORBIDDEN_DIRS or name.endswith(_FORBIDDEN_SUFFIXES):
+                    byproducts.append(rel)
+                    continue
+                kept_dirs.append(name)
+            dirs[:] = kept_dirs
+            for name in files:
+                if name.endswith(_FORBIDDEN_SUFFIXES):
+                    rel = (rel_root / name).as_posix() if rel_root != Path(".") else name
+                    byproducts.append(rel)
+        if byproducts:
+            for item in sorted(byproducts):
+                print(f"{item}: cache or install byproduct present", file=sys.stderr)
+            return 3
 
     reviewed_images = _reviewed_binary_paths()
     findings: set[str] = set()
-    for relative in filter(None, _git("ls-files", "-z").decode().split("\0")):
+    for relative in filter(None, _git("ls-files", "--cached", "--others", "--exclude-standard", "-z").decode().split("\0")):
         path = ROOT / relative
         if path.is_symlink() or not path.is_file():
             findings.add(f"{relative}: expected a regular source file")
@@ -136,12 +150,18 @@ def _fallback_check() -> int:
         for finding in sorted(findings):
             print(finding, file=sys.stderr)
         return 1
-    print("Disclosure pattern check passed for tracked files and reachable Git history (fallback).")
+    print("Disclosure pattern check passed for tracked files and reachable Git history.")
     return 0
 
 
-def main() -> int:
-    return _fallback_check()
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--strict-worktree-caches", action="store_true",
+                        help="Also fail if untracked local .pytest_cache/__pycache__/.venv exist")
+    parser.add_argument("--clean-caches", action="store_true",
+                        help="Remove local __pycache__ and .pytest_cache before checking")
+    args = parser.parse_args(argv)
+    return run_check(strict_worktree_caches=args.strict_worktree_caches, clean_caches=args.clean_caches)
 
 
 if __name__ == "__main__":

@@ -40,6 +40,6 @@ MAP 的设计从医生交办的临床目标出发，在医院现有信息系统�
 
 ## 开始使用
 
-在 OPL 软件中心安装 **Med Auto Practice**，也可以直接添加到 Codex。公开预览版可以从已有资料开始，整理带来源的病历时间线，并把有矛盾或待补的地方单独列出来。[安装与上手](docs/getting-started.md) · [开发进展](docs/roadmap.md) · [文档索引](docs/README.md)
+在 OPL 软件中心安装 **Med Auto Practice**，在对话里说「带我体验仿真住院医生站，走一遍查房、写病程和审阅」。`map_setup_wizard` 会初始化演练站点。源码用户可运行 `python3 scripts/map_init.py --tier sandbox`，再用 `python3 scripts/run_sandbox_his.py --open-browser` 打开零依赖本地靶场。接入获准的测试系统时，公开的 KVM Bridge 支持人工示范打点，MAP 可将事件转成仓库外的脱敏 Playbook。[安装与上手](docs/getting-started.md) · [开发进展](docs/roadmap.md) · [文档索引](docs/README.md)
 
 [医院部署与二次开发](docs/hospital-adapters.md) · [贡献指南](CONTRIBUTING.md) · [Apache-2.0 许可证](LICENSE)

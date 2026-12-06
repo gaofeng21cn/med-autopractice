@@ -7,15 +7,18 @@ and permissions have been qualified.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import asyncio
 import json
-import os
 from typing import Any, Protocol
 
-from med_autopractice.domain.task import SubjectRef
+from med_autopractice.adapters.drivers.kvm_driver import KVMBridgeHttpTransport
 from med_autopractice.adapters.ui import (
-    HospitalUI, UIClinicalSystem, UIProfile, UIStateError, VisibleObject,
+    HospitalUI,
+    UIClinicalSystem,
+    UIProfile,
+    UIStateError,
+    VisibleObject,
 )
+from med_autopractice.domain.task import SubjectRef
 
 # Retain the original import path for existing KVM integrations.
 KVMClinicalSystem = UIClinicalSystem
@@ -47,8 +50,6 @@ class KVMNavigator:
         self.expected_size = expected_size
 
     async def observe(self, region: list[int] | None = None) -> Screen:
-        # Text-only by default: the picture stays on the KVM host unless the
-        # caller explicitly asks for one through `screenshot`.
         meta, image = await self.client.observe(region, ocr=True, include_image=False)
         return self._screen(meta, image)
 
@@ -58,16 +59,20 @@ class KVMNavigator:
         return self._screen(meta, None)
 
     def _screen(self, meta: dict, image: bytes | None) -> Screen:
-        # Frame identity and OCR provenance are required; a picture is optional
-        # evidence now that routine steps keep their bytes out of the model
-        # context. `screenshot()` is the deliberate path that adds `shot_path`.
-        if (not meta.get("frame_id") or not meta.get("captured_at")
-                or not meta.get("original_size")
-                or "words" not in meta.get("ocr", {})):
+        if (
+            not meta.get("frame_id")
+            or not meta.get("captured_at")
+            or not meta.get("original_size")
+            or "words" not in meta.get("ocr", {})
+        ):
             raise UIStateError("KVM observation lacks live frame or OCR provenance")
         screen = Screen(
-            meta["frame_id"], tuple(meta["original_size"]), meta["captured_at"],
-            tuple(meta["ocr"]["words"]), image, meta.get("shot_path"),
+            meta["frame_id"],
+            tuple(meta["original_size"]),
+            meta["captured_at"],
+            tuple(meta["ocr"]["words"]),
+            image,
+            meta.get("shot_path"),
         )
         if self.expected_size is not None and screen.size != self.expected_size:
             raise UIStateError("remote resolution differs from the qualified UI profile")
@@ -81,7 +86,7 @@ class KVMNavigator:
 
     async def wait_for_text(self, text: str, region: list[int], timeout: float = 30) -> Screen:
         meta, image = await self.client.wait(
-            region, condition="text", text=text, timeout=timeout, result_mode="ocr",
+            region, condition="text", text=text, timeout=timeout, result_mode="ocr"
         )
         if meta.get("wait", {}).get("status") != "matched":
             raise UIStateError("expected text was not observed before KVM wait ended")
@@ -93,8 +98,7 @@ class KVMNavigator:
         screen = await self.observe()
         self.require_visible_identity(screen, subject)
         meta, image = await self.client.action(
-            screen.frame_id, "text", text=text, guard_region=None,
-            result_region=None, result_mode="ocr",
+            screen.frame_id, "text", text=text, guard_region=None, result_region=None, result_mode="ocr"
         )
         return self._screen(meta, image)
 
@@ -106,12 +110,15 @@ class KVMNavigator:
         screen = await self.observe(None if subject else region)
         if subject is not None:
             self.require_visible_identity(screen, subject)
-        matches = [word for word in screen.words
-                   if word.get("text", "").strip() == label
-                   and word.get("confidence", 0) >= 80
-                   and len(word.get("box", [])) == 4
-                   and region[0] <= word["box"][0] < region[2]
-                   and region[1] <= word["box"][1] < region[3]]
+        matches = [
+            word
+            for word in screen.words
+            if word.get("text", "").strip() == label
+            and word.get("confidence", 0) >= 80
+            and len(word.get("box", [])) == 4
+            and region[0] <= word["box"][0] < region[2]
+            and region[1] <= word["box"][1] < region[3]
+        ]
         if len(matches) != 1:
             raise UIStateError("screen label is absent, ambiguous, or low confidence")
         left, top, width, height = matches[0]["box"]
@@ -121,28 +128,33 @@ class KVMNavigator:
         if not (region[0] <= x < region[2] and region[1] <= y < region[3]):
             raise UIStateError("OCR anchor lies outside the observed region")
         meta, image = await self.client.action(
-            screen.frame_id, "click", x=x, y=y,
+            screen.frame_id,
+            "click",
+            x=x,
+            y=y,
             guard_region=None if subject else region,
-            result_region=None if subject else region, result_mode="ocr",
+            result_region=None if subject else region,
+            result_mode="ocr",
         )
         return self._screen(meta, image)
 
 
 def main() -> None:
-    from gateway import RemoteClient
-
-    profile = os.environ["GLKVM_PROFILE"]
-    status = asyncio.run(RemoteClient(profile).status())
-    expected = os.environ["MAP_EXPECTED_KVM_REVISION"]
-    if status.get("runtime_revision") != expected:
-        raise SystemExit("glkvm-native runtime revision does not match its installation")
-    print(json.dumps({
-        "backend": "ip_kvm",
-        "connected": status["connected"],
-        "control_mode": status["control_mode"],
-        "runtime_revision": status["runtime_revision"],
-        "clinical_ui_qualified": False,
-    }, ensure_ascii=False))
+    transport = KVMBridgeHttpTransport()
+    status = transport.status()
+    print(
+        json.dumps(
+            {
+                "backend": status.get("backend", "ip_kvm"),
+                "connected": status.get("connected", False),
+                "control_mode": status.get("control_mode"),
+                "vision_policy": status.get("vision_policy"),
+                "runtime_revision": status.get("runtime_revision"),
+                "clinical_ui_qualified": False,
+            },
+            ensure_ascii=False,
+        )
+    )
 
 
 if __name__ == "__main__":

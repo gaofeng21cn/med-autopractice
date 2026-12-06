@@ -20,7 +20,7 @@ from med_autopractice.adapters.declarative_ui import DeclarativeHospitalUI
 from med_autopractice.adapters.drivers.browser_cdp import BrowserCDPDriver
 from med_autopractice.adapters.drivers.desktop_win import WindowsUIADriver
 from med_autopractice.adapters.drivers.kvm_driver import (
-    GLKVMNativeTransport, KVMUIDriver, PiKVMHttpTransport, VNCHidTransport,
+    KVMBridgeHttpTransport, KVMUIDriver, PiKVMHttpTransport, VNCHidTransport, discover_kvm_bridge_profile,
 )
 from med_autopractice.adapters.drivers.ocr import CallableOCREngine, OCRWord
 from med_autopractice.adapters.drivers.text_entry import (
@@ -486,12 +486,13 @@ class DeclarativeSiteAndDriversTests(unittest.TestCase):
         vnc = VNCHidTransport(_FakeRFB())
         self.assertTrue(vnc.status()["connected"])
 
-        # 3. GLKVMNativeTransport discovery via GLKVM_INSTALLATION
+        # Existing profile overrides remain compatible after the transport upgrade.
         with tempfile.TemporaryDirectory() as tmp:
-            receipt = Path(tmp) / "installation.json"
-            receipt.write_text('{"runtime": ".", "profile": "demo"}', encoding="utf-8")
-            with patch.dict(os.environ, {"GLKVM_INSTALLATION": str(receipt)}):
-                self.assertEqual(GLKVMNativeTransport.discover_receipt(), receipt)
+            profile = Path(tmp) / "device.json"
+            with patch.dict(os.environ, {"GLKVM_PROFILE": str(profile)}, clear=True):
+                self.assertEqual(discover_kvm_bridge_profile(), profile.resolve())
+            with patch.dict(os.environ, {"KVM_BRIDGE_PROFILE": str(profile), "GLKVM_PROFILE": str(profile.parent)}):
+                self.assertEqual(discover_kvm_bridge_profile(), profile.resolve())
 
     def test_declarative_fail_closed_subject_ref_state_and_order_table_readback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -690,43 +691,38 @@ class DeclarativeSiteAndDriversTests(unittest.TestCase):
         self.assertTrue(all(x.isascii() for x in sent_hid))
         self.assertEqual(res.text_readback, "中文病程")
 
-        # 2. GLKVMNativeTransport aligns with gateway.RemoteClient contract and refuses non-ASCII HID
+        # 2. The loopback protocol carries guarded actions and advances frame IDs.
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             shot_file = tmp_dir / "gw-shot.jpg"
             shot_file.write_bytes(b"jpg-bytes")
             calls: list[tuple[str, tuple, dict]] = []
             seq = {"n": 0, "control_mode": "agent"}
+            profile = tmp_dir / "device.json"
+            descriptor = profile.with_suffix(".service.json")
+            descriptor.write_text('{"origin":"http://127.0.0.1:8080","token":"test-token"}')
+            descriptor.chmod(0o600)
 
-            class FakeRemoteClient:
-                async def status(self):
+            def request(method, path, payload):
+                if method == "GET":
+                    self.assertEqual(path, "/api/status")
                     return {"connected": True, "control_mode": seq["control_mode"], "control_owner": seq["control_mode"]}
-
-                async def observe(self, region=None, ocr=True, include_image=False):
-                    seq["n"] += 1
-                    return (
-                        {
-                            "frame_id": f"f-{seq['n']}",
-                            "captured_at": "2026-01-01T00:00:00Z",
-                            "original_size": [1920, 1080],
-                            "ocr": {"words": [{"text": "synthetic-p01", "confidence": 99, "box": [10, 10, 50, 20]}]},
-                        },
-                        None,
-                    )
-
-                async def action(self, frame_id, kind, **kwargs):
-                    calls.append((kind, (frame_id,), kwargs))
-                    seq["n"] += 1
-                    return ({"frame_id": f"f-{seq['n']}", "captured_at": "2026-01-01T00:00:01Z", "original_size": [1920, 1080], "ocr": {"words": []}}, None)
-
-                async def shot(self, region=None, label=None):
-                    return {"shot_path": str(shot_file)}
-
-                async def release(self):
+                rpc = payload["method"]
+                if rpc == "agent_acquire":
+                    return {"acquired": True}
+                if rpc == "agent_release":
                     return {"released": True}
+                if rpc == "shot":
+                    return {"shot_path": str(shot_file)}
+                if rpc == "action":
+                    frame_id, kind = payload["args"]
+                    calls.append((kind, (frame_id,), payload["kwargs"]))
+                else:
+                    self.assertEqual(rpc, "observe")
+                seq["n"] += 1
+                return {"observation": {"frame_id": f"f-{seq['n']}", "original_size": [1920, 1080]}}
 
-            transport = GLKVMNativeTransport()
-            transport._client = FakeRemoteClient()
+            transport = KVMBridgeHttpTransport(profile=profile, requester=request)
             transport.grab_frame()
             transport.double_click(100, 200)
             self.assertEqual(calls[-1][0], "click")

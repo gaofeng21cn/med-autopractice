@@ -1,58 +1,65 @@
-"""Read the installed glkvm-native shared-service state without connecting a device."""
+"""Inspect local kvm-bridge shared-service state without connecting a device or crossing venvs."""
 
+from __future__ import annotations
+
+import argparse
 import json
-import os
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
 
-def _locate_glkvm_receipt(codex_home: Path) -> Path | None:
-    opl_bin = os.environ.get("OPL_BIN") or shutil.which("opl")
-    if opl_bin:
-        try:
-            inspected = subprocess.run(
-                [opl_bin, "pack", "inspect", "glkvm-native", "--json"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            if inspected.returncode == 0:
-                payload = json.loads(inspected.stdout)
-                installed = payload.get("installed") if isinstance(payload, dict) else None
-                package_root = payload.get("install_path") or (
-                    installed.get("install_path") if isinstance(installed, dict) else None
-                )
-                if isinstance(package_root, str) and package_root:
-                    candidate = Path(package_root) / "installation.json"
-                    if candidate.is_file():
-                        return candidate
-        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, TypeError):
-            pass
-    fallback = codex_home / "glkvm-native" / "installation.json"
-    return fallback if fallback.is_file() else None
+from med_autopractice.adapters.drivers.kvm_driver import (  # noqa: E402
+    KVMBridgeHttpTransport,
+    discover_kvm_bridge_profile,
+)
+from med_autopractice.adapters.ui import UIStateError  # noqa: E402
 
 
-def main() -> int:
-    codex_home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
-    receipt_path = _locate_glkvm_receipt(codex_home)
-    if receipt_path is None:
-        print("glkvm-native is not installed", file=sys.stderr)
-        return 1
-    receipt = json.loads(receipt_path.read_text())
-    runtime = Path(receipt["runtime"])
-    python = runtime / ".venv" / "bin" / "python"
-    if not python.is_file() or not (runtime / "gateway.py").is_file():
-        print("glkvm-native installation is incomplete", file=sys.stderr)
-        return 1
-    repo = Path(__file__).resolve().parents[1]
-    env = os.environ.copy()
-    env["PYTHONPATH"] = os.pathsep.join((str(repo / "src"), str(runtime)))
-    env["GLKVM_PROFILE"] = receipt["profile"]
-    env["MAP_EXPECTED_KVM_REVISION"] = receipt["runtime_revision"]
-    os.execve(str(python), [str(python), "-m", "med_autopractice.adapters.kvm"], env)
+def inspect_kvm_bridge(profile: str | Path | None = None) -> dict:
+    resolved = discover_kvm_bridge_profile(profile)
+    if not resolved.is_file():
+        return {
+            "installed": False,
+            "profile": str(resolved),
+            "connected": False,
+            "hint": "Run `kvm-bridge init --backend mock` or configure ~/.config/kvm-bridge/device.json.",
+        }
+    transport = KVMBridgeHttpTransport(profile=resolved)
+    try:
+        st = transport.status()
+        return {
+            "installed": True,
+            "gateway_running": True,
+            "profile": str(resolved),
+            "backend": st.get("backend", "ip_kvm"),
+            "connected": bool(st.get("connected", False)),
+            "control_mode": st.get("control_mode"),
+            "vision_policy": st.get("vision_policy"),
+            "runtime_revision": st.get("runtime_revision"),
+            "clinical_ui_qualified": False,
+        }
+    except UIStateError as err:
+        return {
+            "installed": True,
+            "gateway_running": False,
+            "profile": str(resolved),
+            "connected": False,
+            "reason": str(err),
+            "clinical_ui_qualified": False,
+        }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", help="Explicit kvm-bridge device.json path")
+    args = parser.parse_args(argv)
+    report = inspect_kvm_bridge(args.profile)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if report.get("installed") else 1
 
 
 if __name__ == "__main__":
