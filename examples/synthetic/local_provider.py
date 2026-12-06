@@ -1,5 +1,6 @@
 """Synthetic site provider for the regular local deployment entrypoint."""
 
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 import json
@@ -21,8 +22,11 @@ class DemoProvider:
                 "digest TEXT NOT NULL, state TEXT NOT NULL)"
             )
 
+    @contextmanager
     def connect(self):
-        return sqlite3.connect(self.path)
+        with closing(sqlite3.connect(self.path)) as db:
+            with db:
+                yield db
 
     def authorize(self, action, request, decision):
         subject = request.subject
