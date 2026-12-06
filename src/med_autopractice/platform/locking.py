@@ -18,19 +18,21 @@ def _lock_posix(fd: int) -> None:
 def _lock_windows(fd: int) -> None:
     import msvcrt
 
-    # Ensure at least 1 byte exists for LockFileEx/msvcrt byte-range locking.
-    if os.fstat(fd).st_size == 0:
-        os.write(fd, b"\x00")
+    # Acquire the Win32 byte-range lock [0, 1) before writing; unlocked writes
+    # onto a byte already locked by another handle fail with PermissionError.
     os.lseek(fd, 0, os.SEEK_SET)
     for attempt in range(200):
         try:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            return
+            break
         except OSError:
             if attempt == 199:
                 msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-                return
+                break
             time.sleep(0.025)
+    if os.fstat(fd).st_size == 0:
+        os.write(fd, b"\x00")
+        os.lseek(fd, 0, os.SEEK_SET)
 
 
 def _unlock_windows(fd: int) -> None:
