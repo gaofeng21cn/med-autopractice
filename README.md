@@ -13,7 +13,11 @@
 Med Auto Practice（MAP）是面向医生的开源临床工作智能体。查完房，你可以像交代同事一样，请 MAP 写病程、准备医嘱变更、整理结构化病历和专病队列。无需连接院内网络，即可在本地整理文本病历，或体验内置的可视化仿真住院医生站。接入获准系统并完成站点资格验证后，所有拟写入内容都须先由医生审阅确认，再在执行后从原系统独立回读核验。
 
 <p align="center">
-  <img src="assets/branding/medautopractice-overview.png" alt="MAP 从医生提出任务开始，整理临床资料、起草和审阅，再到医院系统录入与结果核验的工作流" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/medautopractice-overview-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/medautopractice-overview.png" />
+    <img src="assets/branding/medautopractice-overview.png" alt="MAP 从医生提出任务开始，整理临床资料、起草和审阅，再到医院系统录入与结果核验的工作流" width="100%" />
+  </picture>
 </p>
 
 ## 三层架构与接入方式

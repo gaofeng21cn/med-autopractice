@@ -13,7 +13,11 @@
 Med Auto Practice (MAP) is an open-source clinical work agent for physicians. After rounds, you can ask MAP to draft progress notes, prepare order changes, and organize structured records and disease cohorts as you would ask a colleague. You can organize text records locally or try the built-in visual inpatient workstation without connecting to a hospital network. Once an authorized system has passed site qualification, a physician reviews and approves every proposed write, and MAP independently reads it back from the original system after execution.
 
 <p align="center">
-  <img src="assets/branding/medautopractice-overview.png" alt="The MAP workflow from a clinician's request through record collection, drafting and review to entry in the hospital system and verification of the result" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/medautopractice-overview-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/medautopractice-overview.png" />
+    <img src="assets/branding/medautopractice-overview.png" alt="The MAP workflow from a clinician's request through record collection, drafting and review to entry in the hospital system and verification of the result" width="100%" />
+  </picture>
 </p>
 
 ## Three-layer architecture
