@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/medautopractice-logo-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/medautopractice-logo.png" />
-    <img src="assets/branding/medautopractice-logo.png" alt="Med Auto Practice 标志" width="132" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/medautopractice-logo-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/medautopractice-logo.webp" />
+    <img src="assets/branding/medautopractice-logo.webp" alt="Med Auto Practice 标志" width="132" decoding="async" />
   </picture>
 </p>
 
@@ -14,9 +14,9 @@ Med Auto Practice（MAP）是面向医生的开源临床工作智能体。查完
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/medautopractice-overview-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/medautopractice-overview.png" />
-    <img src="assets/branding/medautopractice-overview.png" alt="MAP 从医生提出任务开始，整理临床资料、起草和审阅，再到医院系统录入与结果核验的工作流" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/medautopractice-overview-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/medautopractice-overview.webp" />
+    <img src="assets/branding/medautopractice-overview.webp" alt="MAP 从医生提出任务开始，整理临床资料、起草和审阅，再到医院系统录入与结果核验的工作流" width="100%" decoding="async" loading="lazy" />
   </picture>
 </p>
 

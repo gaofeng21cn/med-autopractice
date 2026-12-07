@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/medautopractice-logo-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/medautopractice-logo.png" />
-    <img src="assets/branding/medautopractice-logo.png" alt="Med Auto Practice logo" width="132" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/medautopractice-logo-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/medautopractice-logo.webp" />
+    <img src="assets/branding/medautopractice-logo.webp" alt="Med Auto Practice logo" width="132" decoding="async" />
   </picture>
 </p>
 
@@ -14,9 +14,9 @@ Med Auto Practice (MAP) is an open-source clinical work agent for physicians. Af
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/medautopractice-overview-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/medautopractice-overview.png" />
-    <img src="assets/branding/medautopractice-overview.png" alt="The MAP workflow from a clinician's request through record collection, drafting and review to entry in the hospital system and verification of the result" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/medautopractice-overview-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/medautopractice-overview.webp" />
+    <img src="assets/branding/medautopractice-overview.webp" alt="The MAP workflow from a clinician's request through record collection, drafting and review to entry in the hospital system and verification of the result" width="100%" decoding="async" loading="lazy" />
   </picture>
 </p>
 
