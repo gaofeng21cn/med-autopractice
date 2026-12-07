@@ -2,7 +2,7 @@
   "schema_version": "opl.package.v2",
   "identity": {
     "id": "med-autopractice",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "intent": "extension",
     "name": {
       "zh-CN": "Med Auto Practice",
@@ -60,7 +60,9 @@
         "id": "med-autopractice",
         "transport": "stdio",
         "command": "python3",
-        "args": ["./scripts/map_mcp.py"]
+        "args": [
+          "./scripts/map_mcp.py"
+        ]
       }
     ],
     "agent": {
