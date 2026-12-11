@@ -40,6 +40,67 @@ class JsonlAuditSink:
                 os.close(fd)
 
 
+TERMINAL_TASK_STATUSES: frozenset[str] = frozenset({"accepted", "cancelled"})
+
+ALLOWED_TASK_TRANSITIONS: dict[str, frozenset[str]] = {
+    "collecting": frozenset({
+        "collecting",
+        "blocked",
+        "needs_input",
+        "needs_information",
+        "draft_only",
+        "review_result",
+        "needs_pre_submit_review",
+        "ready_to_submit",
+        "cancelled",
+    }),
+    "blocked": frozenset({"collecting", "cancelled"}),
+    "needs_input": frozenset({"collecting", "cancelled"}),
+    "needs_information": frozenset({"collecting", "cancelled"}),
+    "needs_refresh": frozenset({"collecting", "cancelled"}),
+    "needs_policy_review": frozenset({"collecting", "cancelled"}),
+    "draft_only": frozenset({"collecting", "cancelled"}),
+    "review_result": frozenset({"collecting", "accepted", "changes_requested", "cancelled"}),
+    "needs_pre_submit_review": frozenset({
+        "collecting",
+        "needs_policy_review",
+        "needs_information",
+        "needs_refresh",
+        "draft_only",
+        "execution_uncertain",
+        "cancelled",
+    }),
+    "ready_to_submit": frozenset({
+        "collecting",
+        "needs_policy_review",
+        "needs_information",
+        "needs_refresh",
+        "draft_only",
+        "execution_uncertain",
+        "cancelled",
+    }),
+    "execution_uncertain": frozenset({
+        "execution_uncertain",
+        "needs_clinician_acceptance",
+    }),
+    "needs_clinician_acceptance": frozenset({
+        "accepted",
+        "changes_requested",
+        "execution_uncertain",
+        "cancelled",
+    }),
+    "changes_requested": frozenset({
+        "collecting",
+        "needs_policy_review",
+        "needs_pre_submit_review",
+        "ready_to_submit",
+        "cancelled",
+    }),
+    "accepted": frozenset(),
+    "cancelled": frozenset(),
+}
+
+
 class TaskEngine:
     def __init__(
         self,
@@ -59,6 +120,17 @@ class TaskEngine:
         self.authorize = authorize
         self.apply_bound = apply_bound
         self.store = store if store is not None else InMemoryTaskStore()
+
+    @staticmethod
+    def _transition_status(task: Task, target_status: str) -> str:
+        current = task.status
+        if current in TERMINAL_TASK_STATUSES:
+            raise ValueError(f"cannot transition terminal task from {current} to {target_status}")
+        allowed = ALLOWED_TASK_TRANSITIONS.get(current)
+        if allowed is None or target_status not in allowed:
+            raise ValueError(f"illegal task state transition: {current} -> {target_status}")
+        task.status = target_status
+        return current
 
     def _require_access(self, action: str, request: TaskRequest,
                         decision: ClinicianApproval | None = None) -> None:
@@ -98,14 +170,15 @@ class TaskEngine:
                 task.snapshot.revision if task.snapshot else "none",
             )
         self._require_access("cancel", task.effective_request, decision)
-        previous_status = task.status
         previous_feedback = task.review_feedback
         cleaned_reason = reason.strip()
-        task.status = "cancelled"
+        previous_status = self._transition_status(task, "cancelled")
         task.review_feedback = cleaned_reason
-        refs = (sha256(cleaned_reason.encode("utf-8")).hexdigest(),)
+        refs: tuple[str, ...] = (sha256(cleaned_reason.encode("utf-8")).hexdigest(),)
         if clinician_id is not None:
             refs = (clinician_id, *refs)
+        if task.receipt is not None and task.receipt.object_ref:
+            refs = (*refs, f"external_draft_retained:{task.receipt.object_ref}")
         try:
             self._event(task, "cancel", "cancelled", refs)
         except Exception:
@@ -197,7 +270,7 @@ class TaskEngine:
         task.proposal = None
         task.prepared_digest = None
         task.snapshot = None
-        task.status = "collecting"
+        self._transition_status(task, "collecting")
         self._event(task, "refresh", "started")
         return self._prepare(task)
 
@@ -212,7 +285,7 @@ class TaskEngine:
             covered = {item.scope for item in snapshot.coverage if item.complete}
             missing_scopes = set(policy.required_scopes) - covered
             if missing_scopes and not policy.allow_partial_draft and self.authorize is not None:
-                task.status = "needs_information"
+                self._transition_status(task, "needs_information")
                 self._event(task, "prepare_proposal", task.status)
                 return task
             proposal = self.knowledge.propose(request, snapshot)
@@ -221,27 +294,28 @@ class TaskEngine:
             task.prepared_digest = proposal.digest
             if missing_scopes:
                 if policy.allow_partial_draft:
-                    task.status = "draft_only"
+                    self._transition_status(task, "draft_only")
                     self._event(task, "prepare_proposal", "draft_only", (proposal.digest, "partial_sources"))
                 else:
-                    task.status = "needs_information"
+                    self._transition_status(task, "needs_information")
                     self._event(task, "prepare_proposal", task.status, (proposal.digest,))
             elif policy.expected_system_state is None:
-                task.status = "review_result"
+                self._transition_status(task, "review_result")
                 self._event(task, "prepare_proposal", task.status, (proposal.digest,))
             elif not self.system.can_apply(proposal):
-                task.status = "draft_only"
+                self._transition_status(task, "draft_only")
                 self._event(task, "prepare_proposal", task.status, (proposal.digest,))
             else:
-                task.status = "needs_pre_submit_review" if policy.requires_pre_submit_review else "ready_to_submit"
+                next_st = "needs_pre_submit_review" if policy.requires_pre_submit_review else "ready_to_submit"
+                self._transition_status(task, next_st)
                 self._event(task, "prepare_proposal", task.status, (proposal.digest,))
         except WorkflowInputRequired as error:
-            task.status = "needs_input"
+            self._transition_status(task, "needs_input")
             task.required_input = error.fields
             self._event(task, "prepare_proposal", task.status)
             return task
         except Exception as error:
-            task.status = "blocked"
+            self._transition_status(task, "blocked")
             self._event(task, "prepare", "failed", (type(error).__name__,))
             if self.authorize is not None:
                 return task
@@ -257,7 +331,7 @@ class TaskEngine:
             self._event(task, "system_submit", "rejected_state")
             raise ValueError("task is not ready to submit")
         if self.policies.get(task.request.capability_id) != task.policy:
-            task.status = "needs_policy_review"
+            self._transition_status(task, "needs_policy_review")
             self._event(task, "pre_submit_check", "policy_changed")
             return task
         assert task.snapshot is not None and task.proposal is not None
@@ -288,7 +362,7 @@ class TaskEngine:
         self._event(task, "pre_submit_refresh", "observed", current.trace_refs)
         covered = {item.scope for item in current.coverage if item.complete}
         if not set(policy.required_scopes) <= covered:
-            task.status = "needs_information"
+            self._transition_status(task, "needs_information")
             self._event(task, "pre_submit_check", "incomplete_sources")
             return task
         if current.subject != task.request.subject or current.revision != task.snapshot.revision or (
@@ -296,11 +370,11 @@ class TaskEngine:
                 current.facts != task.snapshot.facts or current.coverage != task.snapshot.coverage
             )
         ):
-            task.status = "needs_refresh"
+            self._transition_status(task, "needs_refresh")
             self._event(task, "pre_submit_check", "stale_facts")
             return task
         if not self.system.can_apply(task.proposal):
-            task.status = "draft_only"
+            self._transition_status(task, "draft_only")
             self._event(task, "pre_submit_check", "write_unqualified")
             return task
         if approval is not None:
@@ -312,7 +386,7 @@ class TaskEngine:
         prior_ref = task.receipt.object_ref if task.receipt else None
         key = f"{task.request.request_id}:{task.proposal.digest}:{task.snapshot.revision}"
         task.idempotency_key = key
-        task.status = "execution_uncertain"
+        self._transition_status(task, "execution_uncertain")
         self._event(task, "system_submit", "attempted", (key,))
         try:
             receipt = (self.apply_bound(task, approval, prior_ref) if self.apply_bound is not None
@@ -325,11 +399,11 @@ class TaskEngine:
             task.readback = readback
             valid = self._readback_matches(task, receipt, readback, policy)
             next_status = "needs_clinician_acceptance" if valid else "execution_uncertain"
-            task.status = next_status
+            self._transition_status(task, next_status)
             self._event(task, "system_readback", next_status, readback.trace_refs,
                         readback.screenshot_ref, readback.resource_version_ref)
         except Exception:
-            task.status = "execution_uncertain"
+            self._transition_status(task, "execution_uncertain")
             self._event(task, "system_execution", "uncertain")
             raise
         return task
@@ -375,11 +449,12 @@ class TaskEngine:
             raise
         task.readback = readback
         policy = task.policy
-        task.status = (
+        next_status = (
             "needs_clinician_acceptance"
             if self._readback_matches(task, receipt, readback, policy)
             else "execution_uncertain"
         )
+        self._transition_status(task, next_status)
         self._event(task, "reconcile_readback", task.status, readback.trace_refs,
                     readback.screenshot_ref, readback.resource_version_ref)
         return task
@@ -410,12 +485,11 @@ class TaskEngine:
         if accepted and self.authorize is not None and not read_only:
             latest = self.system.read_back(task.receipt, task)
             if not self._readback_matches(task, task.receipt, latest, task.policy):
-                task.status = "execution_uncertain"
+                self._transition_status(task, "execution_uncertain")
                 self._event(task, "clinician_review", "target_changed", latest.trace_refs)
                 return task
         next_status = "accepted" if accepted else "changes_requested"
-        previous_status = task.status
-        task.status = next_status
+        previous_status = self._transition_status(task, next_status)
         task.review_feedback = None if accepted else feedback
         task.reviews.append(ReviewDecision(
             clinician_id=clinician_id, accepted=accepted,
@@ -440,7 +514,7 @@ class TaskEngine:
             self._event(task, "revise_proposal", "rejected_state")
             raise ValueError("task has no requested correction")
         if self.policies.get(task.request.capability_id) != task.policy:
-            task.status = "needs_policy_review"
+            self._transition_status(task, "needs_policy_review")
             self._event(task, "revise_proposal", "policy_changed")
             return task
         try:
@@ -455,15 +529,34 @@ class TaskEngine:
         if policy.expected_system_state is None:
             raise ValueError("read-only results must be regenerated from their sources")
         next_status = "needs_pre_submit_review" if policy.requires_pre_submit_review else "ready_to_submit"
-        previous = (task.proposal, task.prepared_digest, task.readback, task.review_feedback, task.status)
+        previous = (
+            task.proposal,
+            task.prepared_digest,
+            task.readback,
+            task.review_feedback,
+            task.idempotency_key,
+            task.status,
+        )
+        superseded_key = task.idempotency_key
         task.proposal = proposal
         task.prepared_digest = proposal.digest
         task.readback = None
         task.review_feedback = None
-        task.status = next_status
+        # Clear the superseded submission's idempotency_key while retaining task.receipt.object_ref,
+        # so stale-facts refresh() is unblocked if clinical facts advance before the revised draft is submitted.
+        task.idempotency_key = None
+        self._transition_status(task, next_status)
+        refs = (proposal.digest, f"superseded_key:{superseded_key}") if superseded_key else (proposal.digest,)
         try:
-            self._event(task, "revise_proposal", next_status, (proposal.digest,))
+            self._event(task, "revise_proposal", next_status, refs)
         except Exception:
-            task.proposal, task.prepared_digest, task.readback, task.review_feedback, task.status = previous
+            (
+                task.proposal,
+                task.prepared_digest,
+                task.readback,
+                task.review_feedback,
+                task.idempotency_key,
+                task.status,
+            ) = previous
             raise
         return task

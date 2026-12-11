@@ -165,27 +165,28 @@ class TaskRuntime:
         clinician correction; the runtime only validates and version-binds it.
         """
 
-        task = self.engine.get(task_id)
-        if task.snapshot is None:
-            raise ValueError("task has no observed snapshot to bind a revision to")
-        reference = generator_ref or (
-            f"{task.proposal.generator_ref}+revision" if task.proposal
-            else "host://clinician-correction"
-        )
-        if knowledge_refs is None:
-            refs = task.proposal.knowledge_refs if task.proposal else ()
-        else:
-            if (isinstance(knowledge_refs, (str, bytes))
-                    or any(not isinstance(ref, str) or not ref.strip()
-                           for ref in knowledge_refs)):
-                raise ValueError("knowledge references must be non-empty strings")
-            refs = tuple(knowledge_refs)
-        proposal = Proposal(
-            task.request.subject, task.request.capability_id, dict(payload),
-            tuple(fact.fact_id for fact in task.snapshot.facts), reference,
-            knowledge_refs=refs,
-        )
-        return self.view(self.engine.revise(task_id, proposal))
+        with self._operation(task_id):
+            task = self.engine.get(task_id)
+            if task.snapshot is None:
+                raise ValueError("task has no observed snapshot to bind a revision to")
+            reference = generator_ref or (
+                f"{task.proposal.generator_ref}+revision" if task.proposal
+                else "host://clinician-correction"
+            )
+            if knowledge_refs is None:
+                refs = task.proposal.knowledge_refs if task.proposal else ()
+            else:
+                if (isinstance(knowledge_refs, (str, bytes))
+                        or any(not isinstance(ref, str) or not ref.strip()
+                               for ref in knowledge_refs)):
+                    raise ValueError("knowledge references must be non-empty strings")
+                refs = tuple(knowledge_refs)
+            proposal = Proposal(
+                task.request.subject, task.request.capability_id, dict(payload),
+                tuple(fact.fact_id for fact in task.snapshot.facts), reference,
+                knowledge_refs=refs,
+            )
+            return self.view(self.engine.revise(task_id, proposal))
 
     def reconcile(self, task_id: str) -> dict:
         with self._operation(task_id):

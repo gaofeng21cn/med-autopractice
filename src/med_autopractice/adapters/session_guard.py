@@ -79,13 +79,16 @@ class ClinicalSessionGuard:
             )
 
     def confirm_reauthenticated(self, obs: ScreenObservation, *, subject: SubjectRef) -> None:
-        """Resume active state only after lock prompt is gone and subject identity is verified."""
+        """Resume active state only after lock prompt is gone and scoped subject identity is verified."""
+        from med_autopractice.adapters.playbook_runner import _verify_scoped_subject
+
         keyword = self._find_lock_keyword(obs.full_text())
         if keyword is not None:
             raise SessionLockedError(f"lock or login screen still visible ({keyword!r})")
-        full = obs.full_text()
-        if subject.patient_id not in full or subject.encounter_id not in full:
+        try:
+            _verify_scoped_subject(obs, subject)
+        except UIStateError as error:
             raise SessionLockedError(
                 "cannot resume session until unique patient and encounter identifiers are verified"
-            )
+            ) from error
         self.state = "active"

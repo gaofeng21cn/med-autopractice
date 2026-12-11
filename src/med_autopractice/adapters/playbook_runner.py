@@ -200,13 +200,17 @@ class PlaybookRunner:
 
     def verify_subject(self, step: PlaybookStep, subject: SubjectRef) -> ScreenObservation:
         reader = getattr(self.driver, "read_field", None)
-        if step.selector and callable(reader):
+        used_scoped_selector = bool(step.selector and callable(reader))
+        if used_scoped_selector:
             obs = reader(target=step.target, selector=step.selector, region_hint=step.region_hint)
         else:
             obs = self.driver.observe(step.region_hint)
         self._check_session_observation(obs)
         _verify_scoped_subject(obs, subject)
         if self.session_guard is not None and self.session_guard.state == "paused_reauth_required":
+            if used_scoped_selector:
+                full_obs = self.driver.observe()
+                self._check_session_observation(full_obs)
             self.session_guard.confirm_reauthenticated(obs, subject=subject)
         return obs
 

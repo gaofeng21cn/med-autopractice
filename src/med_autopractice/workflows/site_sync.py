@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import json
+import os
 from pathlib import Path
+import tempfile
 from typing import Any
 
 from med_autopractice.platform.security import verify_private_directory
@@ -110,7 +112,19 @@ def inspect_and_sync_site_pack(
                 synced.append(dep_entry["id"])
                 changed = True
         if changed:
-            deps_path.write_text(json.dumps(deps_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            existing_mode = deps_path.stat().st_mode & 0o777 if deps_path.exists() else 0o600
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{deps_path.name}.", suffix=".tmp", dir=str(deps_path.parent))
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(deps_doc, ensure_ascii=False, indent=2) + "\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.chmod(tmp_path, existing_mode)
+                os.replace(tmp_path, deps_path)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
 
     verified = tuple(b.playbook_id for b in playbooks if b.all_steps_verified)
     unverified = tuple(b.playbook_id for b in playbooks if not b.all_steps_verified)

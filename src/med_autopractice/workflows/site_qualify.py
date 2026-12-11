@@ -8,8 +8,10 @@ from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -314,8 +316,31 @@ def promote_qualified_dependencies(
             promoted.append(dep_id)
         else:
             raise ValueError(f"cannot promote dependency {dep_id!r} directly from state {state!r}; observe it first")
-    deps_path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_json_atomic(deps_path, doc)
     return tuple(promoted)
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any], *, mode: int | None = None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    existing_mode = None
+    if mode is None and path.exists():
+        try:
+            existing_mode = path.stat().st_mode & 0o777
+        except OSError:
+            existing_mode = None
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        target_mode = mode if mode is not None else (existing_mode if existing_mode is not None else 0o600)
+        os.chmod(tmp_path, target_mode)
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def run_qualification_suite(
@@ -403,7 +428,5 @@ def run_qualification_suite(
         report_digest=report_digest,
     )
     if report_path is not None:
-        report_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        report_path.write_text(json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        report_path.chmod(0o600)
+        _write_json_atomic(report_path, report.to_dict(), mode=0o600)
     return report

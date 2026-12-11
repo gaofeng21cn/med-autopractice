@@ -354,6 +354,47 @@ class TaskEngineTests(unittest.TestCase):
         with self.assertRaises(ConcurrentTaskUpdate):
             store.save(stale)
 
+    def test_revise_then_stale_facts_refresh_unblocks_and_preserves_object_ref(self):
+        system = SyntheticSystem("kvm")
+        engine = self.engine(system, "prepare_admission_orders", pre_review=True)
+        task = engine.start(self.request("prepare_admission_orders"))
+        first_approval = ClinicianApproval(task.task_id, "doctor", task.proposal.digest, task.snapshot.revision)
+        engine.submit(task.task_id, first_approval)
+        original_ref = task.receipt.object_ref
+
+        engine.review(task.task_id, "doctor", accepted=False, feedback="Update dosing after new lab")
+        self.assertEqual(task.status, "changes_requested")
+
+        revised = Proposal(
+            SUBJECT, task.request.capability_id, {"draft": "Revised before lab update"},
+            ("fact-1",), "demo://proposer/synthetic-v2",
+        )
+        engine.revise(task.task_id, revised)
+        self.assertIsNone(task.idempotency_key)
+        self.assertEqual(task.status, "needs_pre_submit_review")
+
+        system.revision = "revision-2"
+        stale_approval = ClinicianApproval(task.task_id, "doctor", revised.digest, "revision-1")
+        engine.submit(task.task_id, stale_approval)
+        self.assertEqual(task.status, "needs_refresh")
+
+        refreshed = engine.refresh(task.task_id)
+        self.assertEqual(refreshed.status, "needs_pre_submit_review")
+        self.assertEqual(refreshed.snapshot.revision, "revision-2")
+
+        final_approval = ClinicianApproval(
+            task.task_id, "doctor", refreshed.proposal.digest, refreshed.snapshot.revision,
+        )
+        engine.submit(task.task_id, final_approval)
+        self.assertEqual(task.status, "needs_clinician_acceptance")
+        self.assertEqual(task.receipt.object_ref, original_ref)
+
+        engine.review(task.task_id, "doctor", accepted=True)
+        self.assertEqual(task.status, "accepted")
+        with self.assertRaises(ValueError):
+            engine._transition_status(task, "ready_to_submit")
+
 
 if __name__ == "__main__":
     unittest.main()
+
