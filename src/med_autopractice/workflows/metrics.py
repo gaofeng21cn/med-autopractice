@@ -26,8 +26,9 @@ def compute_site_metrics(store_path: Path) -> dict[str, Any]:
     if not db_path.is_file():
         raise ValueError(f"TaskStore SQLite file does not exist: {db_path}")
 
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
     try:
+        conn.execute("PRAGMA busy_timeout = 5000")
         rows = conn.execute("SELECT body FROM tasks").fetchall()
     finally:
         conn.close()

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sqlite3
+import threading
 
 from med_autopractice.domain.task import (
     AuditEvent, ExecutionReceipt, Fact, Proposal, ReviewDecision, Snapshot,
@@ -130,30 +132,109 @@ class SqliteTaskStore:
         self.site_id = site_id
         self.path = path
         self.serialize_operations = serialize_operations
+        self._local = threading.local()
+        self._connections_lock = threading.Lock()
+        self._connections: list[sqlite3.Connection] = []
+        self._closed = False
         open_private_rw(path)
-        connection = sqlite3.connect(path)
-        try:
+        connection = self._connect()
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS tasks ("
+            "task_id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL, "
+            "revision INTEGER NOT NULL, body TEXT NOT NULL, "
+            "status TEXT, patient_id TEXT)"
+        )
+        existing_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
+        }
+        if "status" not in existing_columns:
+            connection.execute("ALTER TABLE tasks ADD COLUMN status TEXT")
+        if "patient_id" not in existing_columns:
+            connection.execute("ALTER TABLE tasks ADD COLUMN patient_id TEXT")
+
+        with connection:
             connection.execute(
-                "CREATE TABLE IF NOT EXISTS tasks ("
-                "task_id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL, "
-                "revision INTEGER NOT NULL, body TEXT NOT NULL)"
+                "CREATE TABLE IF NOT EXISTS deployment (id INTEGER PRIMARY KEY CHECK (id = 1), "
+                "site_id TEXT NOT NULL)"
             )
-            with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            site = connection.execute("SELECT site_id FROM deployment WHERE id = 1").fetchone()
+            expected = site_id or ""
+            if site is None:
+                if site_id and connection.execute("SELECT 1 FROM tasks LIMIT 1").fetchone():
+                    raise PermissionError("existing unbound task database")
+                connection.execute("INSERT INTO deployment VALUES (1, ?)", (expected,))
+            elif site[0] != expected:
+                raise PermissionError("task database belongs to another deployment")
+
+            missing_rows = connection.execute(
+                "SELECT task_id, body FROM tasks WHERE status IS NULL OR patient_id IS NULL"
+            ).fetchall()
+            for row_task_id, raw_body in missing_rows:
+                parsed = json.loads(raw_body)
+                row_status = str(parsed.get("status") or "")
+                row_patient = str(((parsed.get("request") or {}).get("subject") or {}).get("patient_id") or "")
                 connection.execute(
-                    "CREATE TABLE IF NOT EXISTS deployment (id INTEGER PRIMARY KEY CHECK (id = 1), "
-                    "site_id TEXT NOT NULL)"
+                    "UPDATE tasks SET status = ?, patient_id = ? WHERE task_id = ?",
+                    (row_status, row_patient, row_task_id),
                 )
-                connection.execute("BEGIN IMMEDIATE")
-                site = connection.execute("SELECT site_id FROM deployment WHERE id = 1").fetchone()
-                expected = site_id or ""
-                if site is None:
-                    if site_id and connection.execute("SELECT 1 FROM tasks LIMIT 1").fetchone():
-                        raise PermissionError("existing unbound task database")
-                    connection.execute("INSERT INTO deployment VALUES (1, ?)", (expected,))
-                elif site[0] != expected:
-                    raise PermissionError("task database belongs to another deployment")
-        finally:
-            connection.close()
+
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tasks_patient_status ON tasks(patient_id, status)"
+        )
+
+    def _file_identity(self) -> tuple[int, int] | None:
+        try:
+            st = self.path.stat()
+            return (st.st_dev, st.st_ino)
+        except OSError:
+            return None
+
+    def _connect(self) -> sqlite3.Connection:
+        if self._closed:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed SqliteTaskStore")
+        current_pid = os.getpid()
+        current_ident = self._file_identity()
+        cached = getattr(self._local, "entry", None)
+        if cached is not None:
+            cached_conn, cached_pid, cached_ident = cached
+            if cached_pid == current_pid and current_ident is not None and cached_ident == current_ident:
+                try:
+                    cached_conn.execute("SELECT 1")
+                    return cached_conn
+                except sqlite3.ProgrammingError:
+                    pass
+            with suppress(sqlite3.Error):
+                cached_conn.close()
+            self._local.entry = None
+
+        conn = sqlite3.connect(self.path, timeout=5.0)
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA foreign_keys = ON")
+        ident = self._file_identity()
+        self._local.entry = (conn, current_pid, ident)
+        with self._connections_lock:
+            self._connections.append(conn)
+        return conn
+
+    def close(self) -> None:
+        self._closed = True
+        self._local.__dict__.pop("entry", None)
+        with self._connections_lock:
+            conns = list(self._connections)
+            self._connections.clear()
+        for conn in conns:
+            with suppress(sqlite3.Error):
+                conn.close()
+
+    def __del__(self) -> None:
+        with suppress(Exception):
+            self.close()
 
     @contextmanager
     def operation(self, task_id: str):
@@ -171,16 +252,13 @@ class SqliteTaskStore:
             "task_id": "SELECT body FROM tasks WHERE task_id = ?",
             "request_id": "SELECT body FROM tasks WHERE request_id = ?",
         }[column]
-        connection = sqlite3.connect(self.path)
-        try:
-            row = connection.execute(query, (value,)).fetchone()
-            if row is None:
-                return None
-            task = _task_from_json(row[0])
-            self.validate_request(task.request)
-            return task
-        finally:
-            connection.close()
+        connection = self._connect()
+        row = connection.execute(query, (value,)).fetchone()
+        if row is None:
+            return None
+        task = _task_from_json(row[0])
+        self.validate_request(task.request)
+        return task
 
     def get(self, task_id: str) -> Task | None:
         return self._read("task_id", task_id)
@@ -193,21 +271,47 @@ class SqliteTaskStore:
     ) -> list[Task]:
         if limit < 1:
             return []
-        connection = sqlite3.connect(self.path)
-        try:
-            rows = connection.execute("SELECT body FROM tasks ORDER BY rowid DESC").fetchall()
-        finally:
-            connection.close()
+        clauses: list[str] = []
+        params: list[object] = []
+        if status is not None:
+            clauses.append("(status = ? OR status IS NULL)")
+            params.append(status)
+        if patient_id is not None:
+            clauses.append("(patient_id = ? OR patient_id IS NULL)")
+            params.append(patient_id)
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        connection = self._connect()
         results: list[Task] = []
-        for (body,) in rows:
-            task = _task_from_json(body)
-            self.validate_request(task.request)
-            if status is not None and task.status != status:
-                continue
-            if patient_id is not None and task.request.subject.patient_id != patient_id:
-                continue
-            results.append(task)
-            if len(results) >= limit:
+        # Stream with indexed WHERE + ORDER BY rowid DESC and LIMIT batching so
+        # callers with a small limit never deserialize the full historical table.
+        cursor_rowid: int | None = None
+        batch_size = max(limit, 32)
+        while len(results) < limit:
+            page_clauses = list(clauses)
+            page_params = list(params)
+            if cursor_rowid is not None:
+                page_clauses.append("rowid < ?")
+                page_params.append(cursor_rowid)
+            page_where = f" WHERE {' AND '.join(page_clauses)}" if page_clauses else ""
+            page_params.append(batch_size)
+            rows = connection.execute(
+                f"SELECT rowid, body FROM tasks{page_where} ORDER BY rowid DESC LIMIT ?",
+                page_params,
+            ).fetchall()
+            if not rows:
+                break
+            for rowid, body in rows:
+                cursor_rowid = int(rowid)
+                task = _task_from_json(body)
+                self.validate_request(task.request)
+                if status is not None and task.status != status:
+                    continue
+                if patient_id is not None and task.request.subject.patient_id != patient_id:
+                    continue
+                results.append(task)
+                if len(results) >= limit:
+                    break
+            if len(rows) < batch_size:
                 break
         return results
 
@@ -230,27 +334,32 @@ class SqliteTaskStore:
         data = asdict(task)
         data["revision"] = next_revision
         body = json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False)
-        connection = sqlite3.connect(self.path, timeout=5)
+        patient_id = task.request.subject.patient_id
+        connection = self._connect()
         try:
             with connection:
                 if task.revision == 0:
                     try:
                         connection.execute(
-                            "INSERT INTO tasks (task_id, request_id, revision, body) VALUES (?, ?, ?, ?)",
-                            (task.task_id, task.request.request_id, next_revision, body),
+                            "INSERT INTO tasks (task_id, request_id, revision, body, status, patient_id) "
+                            "VALUES (?, ?, ?, ?, ?, ?)",
+                            (task.task_id, task.request.request_id, next_revision, body, task.status, patient_id),
                         )
                     except sqlite3.IntegrityError as error:
                         raise ConcurrentTaskUpdate("request was created in another process") from error
                 else:
                     result = connection.execute(
-                        "UPDATE tasks SET revision = ?, body = ? "
+                        "UPDATE tasks SET revision = ?, body = ?, status = ?, patient_id = ? "
                         "WHERE task_id = ? AND revision = ?",
-                        (next_revision, body, task.task_id, task.revision),
+                        (next_revision, body, task.status, patient_id, task.task_id, task.revision),
                     )
                     if result.rowcount != 1:
                         raise ConcurrentTaskUpdate("task changed in another process")
-        finally:
-            connection.close()
+        except sqlite3.Error:
+            if connection.in_transaction:
+                with suppress(sqlite3.Error):
+                    connection.rollback()
+            raise
         task.revision = next_revision
 
 
