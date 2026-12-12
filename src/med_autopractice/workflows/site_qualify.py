@@ -7,7 +7,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
-import fcntl
 from hashlib import sha256
 import json
 import os
@@ -23,6 +22,7 @@ from med_autopractice.adapters.playbook_runner import (
 )
 from med_autopractice.adapters.ui import UIStateError
 from med_autopractice.domain.task import SubjectRef
+from med_autopractice.platform.locking import exclusive_file_lock
 from med_autopractice.workflows.site_playbook import Playbook, PlaybookStep
 
 SYNTHETIC_500_CHAR_CHINESE_SAMPLE = (
@@ -293,14 +293,8 @@ def _check_human_interrupt(
 
 @contextmanager
 def _dependencies_lock(site_dir: Path):
-    site_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lock_path = site_dir / ".dependencies.json.lock"
-    with lock_path.open("a+b") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    with exclusive_file_lock(site_dir / ".dependencies.json.lock"):
+        yield
 
 
 def _preview_promotable_dependencies(
