@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
+import fcntl
 from hashlib import sha256
 import json
 import os
@@ -289,6 +291,50 @@ def _check_human_interrupt(
     )
 
 
+@contextmanager
+def _dependencies_lock(site_dir: Path):
+    site_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock_path = site_dir / ".dependencies.json.lock"
+    with lock_path.open("a+b") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _preview_promotable_dependencies(
+    site_dir: Path,
+    *,
+    dependency_ids: Sequence[str],
+) -> tuple[str, ...]:
+    deps_path = site_dir / "dependencies.json"
+    doc = json.loads(deps_path.read_text(encoding="utf-8"))
+    target_set = set(dependency_ids)
+    eligible: list[str] = []
+    for item in doc.get("dependencies", []):
+        dep_id = item.get("id")
+        if dep_id not in target_set:
+            continue
+        state = item.get("state")
+        if state in {"observed", "qualified"}:
+            eligible.append(dep_id)
+        else:
+            raise ValueError(f"cannot promote dependency {dep_id!r} directly from state {state!r}; observe it first")
+    return tuple(eligible)
+
+
+def _verify_persisted_qualification_report(path: Path, expected_digest: str, expected_site_id: str) -> None:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(raw, dict)
+        or raw.get("schema_version") != "map-qualification-report.v1"
+        or raw.get("report_digest") != expected_digest
+        or raw.get("site_id") != expected_site_id
+    ):
+        raise ValueError(f"qualification report readback verification failed at {path}")
+
+
 def promote_qualified_dependencies(
     site_dir: Path,
     *,
@@ -297,27 +343,28 @@ def promote_qualified_dependencies(
 ) -> tuple[str, ...]:
     """Promote only existing `observed` dependencies to `qualified`; never skip `observed`."""
     deps_path = site_dir / "dependencies.json"
-    doc = json.loads(deps_path.read_text(encoding="utf-8"))
-    target_set = set(dependency_ids)
-    promoted: list[str] = []
-    for item in doc.get("dependencies", []):
-        dep_id = item.get("id")
-        if dep_id not in target_set:
-            continue
-        state = item.get("state")
-        if state == "observed":
-            item["state"] = "qualified"
-            item["qualification_ref"] = qualification_ref
-            if not item.get("evidence_ref"):
-                item["evidence_ref"] = qualification_ref
-            promoted.append(dep_id)
-        elif state == "qualified":
-            item["qualification_ref"] = qualification_ref
-            promoted.append(dep_id)
-        else:
-            raise ValueError(f"cannot promote dependency {dep_id!r} directly from state {state!r}; observe it first")
-    _write_json_atomic(deps_path, doc)
-    return tuple(promoted)
+    with _dependencies_lock(site_dir):
+        doc = json.loads(deps_path.read_text(encoding="utf-8"))
+        target_set = set(dependency_ids)
+        promoted: list[str] = []
+        for item in doc.get("dependencies", []):
+            dep_id = item.get("id")
+            if dep_id not in target_set:
+                continue
+            state = item.get("state")
+            if state == "observed":
+                item["state"] = "qualified"
+                item["qualification_ref"] = qualification_ref
+                if not item.get("evidence_ref"):
+                    item["evidence_ref"] = qualification_ref
+                promoted.append(dep_id)
+            elif state == "qualified":
+                item["qualification_ref"] = qualification_ref
+                promoted.append(dep_id)
+            else:
+                raise ValueError(f"cannot promote dependency {dep_id!r} directly from state {state!r}; observe it first")
+        _write_json_atomic(deps_path, doc)
+        return tuple(promoted)
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any], *, mode: int | None = None) -> None:
@@ -414,9 +461,39 @@ def run_qualification_suite(
             failed_names = [c.name for c in checks if not c.passed]
             raise ValueError(f"refusing promotion; failed qualification checks: {failed_names}")
         qual_ref = f"site://{site_id}/qualification/{report_digest[:16]}"
+        expected_promoted = _preview_promotable_dependencies(site_dir, dependency_ids=dependency_ids)
+        effective_report_path = (
+            report_path
+            if report_path is not None
+            else (site_dir / "qualifications" / f"qualification-{report_digest[:16]}.json")
+        )
+        staged_report = QualificationReport(
+            site_id=site_id,
+            generated_at=generated_at,
+            passed=all_passed,
+            checks=checks,
+            promoted_dependencies=expected_promoted,
+            qualification_ref=qual_ref,
+            report_digest=report_digest,
+        )
+        _write_json_atomic(effective_report_path, staged_report.to_dict(), mode=0o600)
+        _verify_persisted_qualification_report(effective_report_path, report_digest, site_id)
         promoted = promote_qualified_dependencies(
             site_dir, dependency_ids=dependency_ids, qualification_ref=qual_ref,
         )
+        report = QualificationReport(
+            site_id=site_id,
+            generated_at=generated_at,
+            passed=all_passed,
+            checks=checks,
+            promoted_dependencies=promoted,
+            qualification_ref=qual_ref,
+            report_digest=report_digest,
+        )
+        if promoted != expected_promoted:
+            _write_json_atomic(effective_report_path, report.to_dict(), mode=0o600)
+            _verify_persisted_qualification_report(effective_report_path, report_digest, site_id)
+        return report
 
     report = QualificationReport(
         site_id=site_id,
@@ -429,4 +506,5 @@ def run_qualification_suite(
     )
     if report_path is not None:
         _write_json_atomic(report_path, report.to_dict(), mode=0o600)
+        _verify_persisted_qualification_report(report_path, report_digest, site_id)
     return report
