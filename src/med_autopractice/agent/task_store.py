@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, suppress
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import sqlite3
 import threading
+import time
 
 from med_autopractice.domain.task import (
     AuditEvent, ExecutionReceipt, Fact, Proposal, ReviewDecision, Snapshot,
@@ -127,41 +128,54 @@ def _task_from_json(body: str) -> Task:
     )
 
 
+@dataclass
+class _ThreadSession:
+    connection: sqlite3.Connection
+    pid: int
+    identity: tuple[int, int] | None
+
+    def __del__(self) -> None:
+        # Thread exit drops the session even if sqlite's statement cache has cycles.
+        with suppress(sqlite3.Error):
+            self.connection.close()
+
+
 class SqliteTaskStore:
     def __init__(self, path: Path, *, site_id: str | None = None, serialize_operations: bool = False):
         self.site_id = site_id
         self.path = path
         self.serialize_operations = serialize_operations
-        self._local = threading.local()
-        self._connections_lock = threading.Lock()
-        self._connections: list[sqlite3.Connection] = []
-        self._closed = False
-        open_private_rw(path)
-        connection = self._connect()
-        connection.execute(
-            "CREATE TABLE IF NOT EXISTS tasks ("
-            "task_id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL, "
-            "revision INTEGER NOT NULL, body TEXT NOT NULL, "
-            "status TEXT, patient_id TEXT)"
-        )
-        existing_columns = {
-            row[1] for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
-        }
-        if "status" not in existing_columns:
-            connection.execute("ALTER TABLE tasks ADD COLUMN status TEXT")
-        if "patient_id" not in existing_columns:
-            connection.execute("ALTER TABLE tasks ADD COLUMN patient_id TEXT")
+        self._local: threading.local | None = threading.local()
+        try:
+            self._initialize(self._connect())
+        except BaseException:
+            self.close()
+            raise
 
+    def _initialize(self, connection: sqlite3.Connection) -> None:
         with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS tasks ("
+                "task_id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL, "
+                "revision INTEGER NOT NULL, body TEXT NOT NULL, "
+                "status TEXT, patient_id TEXT)"
+            )
+            existing_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(tasks)")
+            }
+            if "status" not in existing_columns:
+                connection.execute("ALTER TABLE tasks ADD COLUMN status TEXT")
+            if "patient_id" not in existing_columns:
+                connection.execute("ALTER TABLE tasks ADD COLUMN patient_id TEXT")
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS deployment (id INTEGER PRIMARY KEY CHECK (id = 1), "
                 "site_id TEXT NOT NULL)"
             )
-            connection.execute("BEGIN IMMEDIATE")
             site = connection.execute("SELECT site_id FROM deployment WHERE id = 1").fetchone()
-            expected = site_id or ""
+            expected = self.site_id or ""
             if site is None:
-                if site_id and connection.execute("SELECT 1 FROM tasks LIMIT 1").fetchone():
+                if self.site_id and connection.execute("SELECT 1 FROM tasks LIMIT 1").fetchone():
                     raise PermissionError("existing unbound task database")
                 connection.execute("INSERT INTO deployment VALUES (1, ?)", (expected,))
             elif site[0] != expected:
@@ -179,12 +193,12 @@ class SqliteTaskStore:
                     (row_status, row_patient, row_task_id),
                 )
 
-        connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)"
-        )
-        connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_tasks_patient_status ON tasks(patient_id, status)"
-        )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tasks_patient_status ON tasks(patient_id, status)"
+            )
 
     def _file_identity(self) -> tuple[int, int] | None:
         try:
@@ -194,47 +208,56 @@ class SqliteTaskStore:
             return None
 
     def _connect(self) -> sqlite3.Connection:
-        if self._closed:
+        return self._session().connection
+
+    def _session(self) -> _ThreadSession:
+        cache = self._local
+        if cache is None:
             raise sqlite3.ProgrammingError("Cannot operate on a closed SqliteTaskStore")
         current_pid = os.getpid()
         current_ident = self._file_identity()
-        cached = getattr(self._local, "entry", None)
+        cached = getattr(cache, "entry", None)
         if cached is not None:
-            cached_conn, cached_pid, cached_ident = cached
-            if cached_pid == current_pid and current_ident is not None and cached_ident == current_ident:
+            if cached.pid == current_pid and current_ident is not None and cached.identity == current_ident:
                 try:
-                    cached_conn.execute("SELECT 1")
-                    return cached_conn
+                    cached.connection.execute("SELECT 1")
+                    return cached
                 except sqlite3.ProgrammingError:
                     pass
-            with suppress(sqlite3.Error):
-                cached_conn.close()
-            self._local.entry = None
+            del cache.entry
+            del cached
 
-        conn = sqlite3.connect(self.path, timeout=5.0)
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA synchronous = NORMAL")
-        conn.execute("PRAGMA busy_timeout = 5000")
-        conn.execute("PRAGMA foreign_keys = ON")
-        ident = self._file_identity()
-        self._local.entry = (conn, current_pid, ident)
-        with self._connections_lock:
-            self._connections.append(conn)
-        return conn
+        open_private_rw(self.path)
+        # Only the owning thread issues queries. Shutdown may release idle
+        # sessions on a different thread once active operations are done.
+        conn = sqlite3.connect(self.path, timeout=5.0, check_same_thread=False)
+        try:
+            # The first journal mode switch can return BUSY without waiting for busy_timeout.
+            deadline = time.monotonic() + 5.0
+            delay = 0.01
+            while True:
+                try:
+                    conn.execute("PRAGMA journal_mode = WAL").fetchone()
+                    break
+                except sqlite3.OperationalError as exc:
+                    remaining = deadline - time.monotonic()
+                    if str(exc) != "database is locked" or remaining <= 0:
+                        raise
+                    time.sleep(min(delay, remaining))
+                    delay = min(delay * 2, 0.25)
+            conn.execute("PRAGMA synchronous = NORMAL")
+            conn.execute("PRAGMA busy_timeout = 5000")
+            conn.execute("PRAGMA foreign_keys = ON")
+        except BaseException:
+            conn.close()
+            raise
+        session = _ThreadSession(conn, current_pid, self._file_identity())
+        cache.entry = session
+        return session
 
     def close(self) -> None:
-        self._closed = True
-        self._local.__dict__.pop("entry", None)
-        with self._connections_lock:
-            conns = list(self._connections)
-            self._connections.clear()
-        for conn in conns:
-            with suppress(sqlite3.Error):
-                conn.close()
-
-    def __del__(self) -> None:
-        with suppress(Exception):
-            self.close()
+        # In-flight operations pin their session until the transaction ends.
+        self._local = None
 
     @contextmanager
     def operation(self, task_id: str):
@@ -252,7 +275,8 @@ class SqliteTaskStore:
             "task_id": "SELECT body FROM tasks WHERE task_id = ?",
             "request_id": "SELECT body FROM tasks WHERE request_id = ?",
         }[column]
-        connection = self._connect()
+        session = self._session()
+        connection = session.connection
         row = connection.execute(query, (value,)).fetchone()
         if row is None:
             return None
@@ -280,7 +304,8 @@ class SqliteTaskStore:
             clauses.append("(patient_id = ? OR patient_id IS NULL)")
             params.append(patient_id)
         where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        connection = self._connect()
+        session = self._session()
+        connection = session.connection
         results: list[Task] = []
         # Stream with indexed WHERE + ORDER BY rowid DESC and LIMIT batching so
         # callers with a small limit never deserialize the full historical table.
@@ -335,7 +360,8 @@ class SqliteTaskStore:
         data["revision"] = next_revision
         body = json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False)
         patient_id = task.request.subject.patient_id
-        connection = self._connect()
+        session = self._session()
+        connection = session.connection
         try:
             with connection:
                 if task.revision == 0:

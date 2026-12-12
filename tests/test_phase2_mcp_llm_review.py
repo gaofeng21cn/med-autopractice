@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from contextlib import ExitStack
 import tempfile
 import unittest
 from urllib.error import HTTPError
@@ -50,7 +51,7 @@ class _MockLLMClient:
 
 class Phase2MCPLLMReviewTests(unittest.TestCase):
     def test_mcp_stdio_and_http_full_clinical_and_record_lifecycle(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             store = Path(tmp) / "tasks.sqlite"
             collection_path = Path(tmp) / "synthetic-collection.json"
             fixture = ROOT / "tests/fixtures/synthetic-history-collection.json"
@@ -112,6 +113,7 @@ class Phase2MCPLLMReviewTests(unittest.TestCase):
 
             # Verify loopback HTTP MCP server shares persistent runtime state
             runtime = _synthetic_runtime(store)
+            cleanup.callback(runtime.close)
             server = MAPMCPServer(runtime, repo_root=ROOT)
             with self.assertRaises(ValueError):
                 server.start_http(host="0.0.0.0", port=0)
@@ -272,8 +274,9 @@ class Phase2MCPLLMReviewTests(unittest.TestCase):
         self.assertEqual(order_prop.generator_ref, "llm://local_trusted/local-vllm")
 
     def test_local_review_server_token_auth_and_end_to_end_review(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             runtime = _synthetic_runtime(Path(tmp) / "tasks.sqlite")
+            cleanup.callback(runtime.close)
             started = runtime.start(TaskRequest(
                 "ui-req-1", "revise_orders", "调整降压医嘱",
                 SubjectRef("demo-site", "synthetic-p2", "synthetic-e2"),
@@ -333,8 +336,9 @@ class Phase2MCPLLMReviewTests(unittest.TestCase):
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("node binary not installed for simulated MCP App host test")
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             runtime = _synthetic_runtime(Path(tmp) / "tasks.sqlite")
+            cleanup.callback(runtime.close)
             mcp = MAPMCPServer(runtime, repo_root=ROOT)
             res = mcp.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": {"uri": REVIEW_UI_URI}})
             html = res["result"]["contents"][0]["text"]

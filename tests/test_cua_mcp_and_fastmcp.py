@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+from contextlib import ExitStack
 import tempfile
 import unittest
 
@@ -72,7 +73,7 @@ class CuaMcpAndFastMcpTests(unittest.TestCase):
             driver.observe()
 
     def test_build_fastmcp_server_mounts_all_tools_and_review_resource(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             tmp_path = Path(tmp)
             registered_tools: dict[str, tuple[str, object]] = {}
             registered_resources: dict[str, object] = {}
@@ -98,6 +99,7 @@ class CuaMcpAndFastMcpTests(unittest.TestCase):
                 SyntheticSqliteTaskStore(store_path),
                 JsonlAuditSink(store_path.with_suffix(".audit.jsonl")),
             )
+            cleanup.callback(rt.close)
             app = build_fastmcp_server(rt, fastmcp_cls=StubFastMCP)
             self.assertIsNotNone(app)
             self.assertEqual(app.name, "med-autopractice")

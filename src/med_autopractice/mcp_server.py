@@ -238,8 +238,11 @@ class MAPMCPServer:
             res = wizard.init_tier1_sandbox(site_dir=explicit_dir)
             new_site = Path(str(res["site_dir"]))
             if self._http_server is None:
+                previous = self.runtime
                 self.runtime = build_site_runtime(new_site)
                 self.site_dir = new_site
+                if previous is not None:
+                    previous.close()
             return res
         if action == "init_hospital":
             site_id = str(args.get("site_id") or "ward-pilot")

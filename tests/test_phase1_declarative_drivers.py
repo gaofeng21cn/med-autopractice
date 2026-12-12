@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from contextlib import ExitStack
 import tempfile
 import threading
 import unittest
@@ -323,11 +324,12 @@ class DeclarativeSiteAndDriversTests(unittest.TestCase):
             self.assertEqual(json.loads(cli.stdout)["playbooks_count"], 3)
 
     def test_windows_uia_declarative_runtime_without_provider_py(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             site = _create_declarative_site(Path(tmp))
             sandbox = SyntheticHISSandbox()
             driver = WindowsUIADriver(backend=sandbox, screenshot_dir=site / "evidence")
             runtime = build_site_runtime(site, driver=driver)
+            cleanup.callback(runtime.close)
 
             req = TaskRequest(
                 "req-uia-500", "write_inpatient_notes", "写今日病程",
@@ -381,7 +383,7 @@ class DeclarativeSiteAndDriversTests(unittest.TestCase):
             self.assertEqual(sandbox.editor_text, CHINESE_NOTE_500)
 
     def test_kvm_pure_hid_segmented_chinese_typo_recovery_and_strategies(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             site = _create_declarative_site(Path(tmp))
             # Inject an IME typo on HID segment 3; PureHIDSegmentedStrategy must auto-backspace & correct.
             sandbox = SyntheticHISSandbox(inject_hid_typo_on_segment=3)
@@ -393,6 +395,7 @@ class DeclarativeSiteAndDriversTests(unittest.TestCase):
                 text_strategy=PureHIDSegmentedStrategy(max_segment_chars=30, max_retries=2, allow_unicode_hid=True),
             )
             runtime = build_site_runtime(site, driver=driver)
+            cleanup.callback(runtime.close)
             req = TaskRequest(
                 "req-kvm-500", "write_inpatient_notes", "KVM纯HID写病程",
                 SUBJECT, "demo://grant", inputs={"sections": {"观察": CHINESE_NOTE_500}},
@@ -413,6 +416,7 @@ class DeclarativeSiteAndDriversTests(unittest.TestCase):
             with self.assertRaises(ChineseEntryUnqualifiedError):
                 unqual_driver.input_text("中文测试正文", region_hint=(40, 160, 540, 360), subject=SUBJECT)
             rt_unqual = build_site_runtime(site_unqual, driver=unqual_driver)
+            cleanup.callback(rt_unqual.close)
             draft_only = rt_unqual.start(TaskRequest(
                 "req-kvm-draft", "write_inpatient_notes", "未通过中文资格",
                 SUBJECT, "demo://grant", inputs={"sections": {"观察": "测试内容"}},

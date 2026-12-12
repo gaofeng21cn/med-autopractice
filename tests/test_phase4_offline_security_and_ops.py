@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from contextlib import ExitStack
 import tempfile
 import unittest
 
@@ -239,10 +240,11 @@ class Phase4OfflineSecurityAndOpsTests(unittest.TestCase):
         guard.assert_can_write()
 
     def test_site_metrics_computes_accurate_zero_phi_stats(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             store = Path(tmp) / "tasks.sqlite"
             audit = Path(tmp) / "tasks.audit.jsonl"
             rt, _ui = build_synthetic_runtime(SyntheticSqliteTaskStore(store), JsonlAuditSink(audit))
+            cleanup.callback(rt.close)
 
             subj = SubjectRef("demo-site", "synthetic-secret-pat-123", "synthetic-secret-enc-456")
             t1 = rt.start(TaskRequest("m-1", "revise_orders", "写医嘱1", subj, "demo://grant"))
@@ -271,7 +273,7 @@ class Phase4OfflineSecurityAndOpsTests(unittest.TestCase):
         from examples.sandbox_his.sandbox_engine import SyntheticHISSandbox
         from tests.test_phase1_declarative_drivers import _create_declarative_site
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             tmp_dir = Path(tmp)
             site = _create_declarative_site(tmp_dir / "secured")
             key_file = tmp_dir / "site-evidence.key"
@@ -295,6 +297,7 @@ class Phase4OfflineSecurityAndOpsTests(unittest.TestCase):
             self.assertFalse((site / "tasks.sqlite").exists())
             key_file.write_bytes(key_material)
             runtime = build_site_runtime(site, driver=driver)
+            cleanup.callback(runtime.close)
             subj = SubjectRef("demo-local", "synthetic-p01", "synthetic-e01")
 
             started = runtime.start(TaskRequest(

@@ -94,6 +94,12 @@ class TaskRuntime:
         self.workflows = workflows
         self.session_guard = session_guard
 
+    def close(self) -> None:
+        """Release persistent storage when its owning host stops."""
+        close_store = getattr(self.engine.store, "close", None)
+        if close_store is not None:
+            close_store()
+
     def start(self, request: TaskRequest, *, auto_submit: bool = False) -> dict:
         definition = self.workflows.get(request.capability_id)
         if definition is None:

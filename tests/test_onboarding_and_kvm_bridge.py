@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from contextlib import ExitStack
 import tempfile
 import threading
 import unittest
@@ -98,7 +99,7 @@ class OnboardingAndSandboxTests(unittest.TestCase):
                 sandbox_srv.stop()
 
     def test_mcp_setup_wizard_hot_switches_to_sandbox_and_runs_task(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="map-mcp-wiz-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="map-mcp-wiz-") as tmp, ExitStack() as cleanup:
             tmp_path = Path(tmp)
             store_path = tmp_path / "initial.sqlite"
             rt, _ = build_synthetic_runtime(
@@ -106,6 +107,7 @@ class OnboardingAndSandboxTests(unittest.TestCase):
                 JsonlAuditSink(store_path.with_suffix(".audit.jsonl")),
             )
             mcp = MAPMCPServer(rt, repo_root=ROOT, config_root=tmp_path / "cfg")
+            cleanup.callback(lambda: mcp.runtime.close())
 
             init_res = mcp.call_tool("map_setup_wizard", {"action": "init_sandbox"})
             self.assertFalse(init_res["isError"], init_res)

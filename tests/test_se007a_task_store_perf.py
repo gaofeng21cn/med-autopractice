@@ -6,10 +6,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sqlite3
 import tempfile
+import threading
 import unittest
 
 from med_autopractice.agent.task_store import SqliteTaskStore, SyntheticSqliteTaskStore
 from med_autopractice.domain.task import SubjectRef, Task, TaskPolicy, TaskRequest
+from med_autopractice.platform.security import open_private_rw
 from med_autopractice.workflows.metrics import compute_site_metrics
 
 
@@ -64,6 +66,7 @@ class Se007aTaskStorePerfTests(unittest.TestCase):
 
     def test_legacy_table_migration_backfills_columns_and_pushes_down_filters(self) -> None:
         # Simulate pre-SE-007a schema without status / patient_id columns.
+        open_private_rw(self.db_path)
         raw = sqlite3.connect(self.db_path)
         try:
             raw.execute(
@@ -105,6 +108,79 @@ class Se007aTaskStorePerfTests(unittest.TestCase):
 
         beta_only = reopened.list_tasks(status="accepted", patient_id="synthetic-beta", limit=1)
         self.assertEqual([item.task_id for item in beta_only], ["task-0003"])
+
+    def test_short_threads_release_connections_and_shutdown_is_final(self) -> None:
+        store = SyntheticSqliteTaskStore(self.db_path)
+        self.addCleanup(store.close)
+        store.save(_make_task(1))
+
+        def read_once():
+            store.list_tasks()
+            return store._connect()
+
+        for _ in range(24):
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                completed = worker.submit(read_once).result(timeout=10)
+            with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed"):
+                completed.execute("SELECT 1")
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            idle = worker.submit(read_once).result(timeout=10)
+            store.close()
+            store.close()
+            with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed"):
+                worker.submit(idle.execute, "SELECT 1").result(timeout=10)
+            with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed"):
+                worker.submit(read_once).result(timeout=10)
+        self.db_path.rename(self.db_path.with_suffix(".closed"))
+
+    def test_concurrent_first_open(self) -> None:
+        barrier = threading.Barrier(4)
+
+        def open_first():
+            barrier.wait(timeout=10)
+            store = SyntheticSqliteTaskStore(self.db_path)
+            try:
+                return store._connect().execute("PRAGMA journal_mode").fetchone()[0]
+            finally:
+                store.close()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(open_first) for _ in range(4)]
+            self.assertEqual([f.result(timeout=10) for f in futures], ["wal"] * 4)
+
+    def test_migration_rolls_back_before_retry_by_concurrent_openers(self) -> None:
+        open_private_rw(self.db_path)
+        raw = sqlite3.connect(self.db_path)
+        try:
+            raw.execute("CREATE TABLE tasks (task_id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL, "
+                        "revision INTEGER NOT NULL, body TEXT NOT NULL)")
+            raw.execute("INSERT INTO tasks VALUES ('bad','r',1,'invalid')")
+            raw.commit()
+            with self.assertRaises(ValueError):
+                SyntheticSqliteTaskStore(self.db_path)
+            columns = {row[1] for row in raw.execute("PRAGMA table_info(tasks)")}
+            self.assertNotIn("status", columns)
+            self.assertNotIn("patient_id", columns)
+            raw.execute("DELETE FROM tasks")
+            raw.commit()
+        finally:
+            raw.close()
+
+        barrier = threading.Barrier(4)
+
+        def start(idx):
+            barrier.wait(timeout=10)
+            store = SyntheticSqliteTaskStore(self.db_path)
+            try:
+                store.save(_make_task(idx))
+            finally:
+                store.close()
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            list(workers.map(start, range(1, 5)))
+        reopened = SyntheticSqliteTaskStore(self.db_path)
+        self.addCleanup(reopened.close)
+        self.assertEqual(len(reopened.list_tasks(patient_id="synthetic-p1")), 4)
 
     def test_concurrent_reads_and_metrics_with_busy_timeout(self) -> None:
         store = SqliteTaskStore(self.db_path, site_id="site-a")
