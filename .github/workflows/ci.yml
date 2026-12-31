@@ -35,7 +35,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Set up Python & uv cache
-        uses: gaofeng21cn/opl-release/.github/actions/setup-python-uv@943fecae21a5fcce7ca5a0720b8f6ec28b8389d9
+        uses: gaofeng21cn/opl-release/.github/actions/setup-python-uv@0b87eee7b185917533473217f0bb26ea679e9298
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install parallel test runner
