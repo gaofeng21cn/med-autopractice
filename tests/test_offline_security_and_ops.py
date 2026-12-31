@@ -271,7 +271,7 @@ class Phase4OfflineSecurityAndOpsTests(unittest.TestCase):
         if str(ROOT) not in sys.path:
             sys.path.insert(0, str(ROOT))
         from examples.sandbox_his.sandbox_engine import SyntheticHISSandbox
-        from tests.test_phase1_declarative_drivers import _create_declarative_site
+        from tests.test_declarative_drivers import _create_declarative_site
 
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             tmp_dir = Path(tmp)

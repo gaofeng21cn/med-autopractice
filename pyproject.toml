@@ -8,6 +8,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
+dev = ["pytest>=8.3", "pytest-xdist>=3.6"]
 mcp = ["mcp>=1.6"]
 win-desktop = ["uiautomation>=2.0"]
 browser = ["playwright>=1.45"]
@@ -17,3 +18,8 @@ all = ["mcp>=1.6", "uiautomation>=2.0", "playwright>=1.45", "rapidocr-onnxruntim
 
 [tool.uv]
 package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+norecursedirs = [".*", ".worktrees", "node_modules", "dist", "build", "venv", ".venv"]

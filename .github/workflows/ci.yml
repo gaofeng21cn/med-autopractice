@@ -21,68 +21,39 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04-arm
-            python-version: '3.12'
-            release-check: 'true'
-            pr: 'true'
-          - os: ubuntu-24.04-arm
-            python-version: '3.10'
-            release-check: 'false'
-            pr: 'false'
-          - os: ubuntu-24.04-arm
-            python-version: '3.11'
-            release-check: 'false'
-            pr: 'false'
-          - os: macos-15
-            python-version: '3.12'
-            release-check: 'false'
-            pr: 'false'
-          - os: windows-latest
-            python-version: '3.12'
-            release-check: 'false'
-            pr: 'false'
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"ubuntu-24.04-arm","python-version":"3.12","release-check":"true"}]' || '[{"os":"ubuntu-24.04-arm","python-version":"3.12","release-check":"true"},{"os":"ubuntu-24.04-arm","python-version":"3.10","release-check":"false"},{"os":"ubuntu-24.04-arm","python-version":"3.11","release-check":"false"},{"os":"macos-15","python-version":"3.12","release-check":"false"},{"os":"windows-latest","python-version":"3.12","release-check":"false"}]') }}
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONUTF8: '1'
     steps:
-      - name: Skip non-PR matrix cells on pull requests
-        if: github.event_name == 'pull_request' && matrix.pr != 'true'
-        run: echo "Full cross-OS matrix runs on push to main and workflow_dispatch."
       - name: Preserve locked file bytes on Windows
-        if: runner.os == 'Windows' && (github.event_name != 'pull_request' || matrix.pr == 'true')
+        if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
       - name: Check out source
-        if: github.event_name != 'pull_request' || matrix.pr == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Set up Python & uv cache
-        if: github.event_name != 'pull_request' || matrix.pr == 'true'
         uses: gaofeng21cn/opl-release/.github/actions/setup-python-uv@943fecae21a5fcce7ca5a0720b8f6ec28b8389d9
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Install parallel test runner
+        run: uv pip install --system pytest pytest-xdist
       - name: Verify public release boundary
         if: matrix.release-check == 'true'
         run: python scripts/public_release_check.py
       - name: Verify package metadata
-        if: github.event_name != 'pull_request' || matrix.pr == 'true'
         run: python scripts/package_metadata.py
       - name: Inspect project
-        if: github.event_name != 'pull_request' || matrix.pr == 'true'
         run: python scripts/project_status.py --json
       - name: Inspect generic site plan
-        if: github.event_name != 'pull_request' || matrix.pr == 'true'
         run: python scripts/site_plan.py revise_orders
       - name: Run the custom proposer example
-        if: github.event_name != 'pull_request' || matrix.pr == 'true'
         run: python examples/synthetic/custom_proposer.py
       - name: Run the loopback FHIR example
-        if: github.event_name != 'pull_request' || matrix.pr == 'true'
         run: python examples/synthetic/fhir_read.py
-      - name: Run tests
-        if: github.event_name != 'pull_request' || matrix.pr == 'true'
+      - name: Run tests in parallel
         env:
           PYTHONPATH: src
-        run: python -m unittest discover -s tests -v
+        run: python -m pytest -n auto --dist loadfile -q tests
