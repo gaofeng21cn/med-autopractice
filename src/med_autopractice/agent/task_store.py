@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
@@ -199,6 +200,14 @@ class SqliteTaskStore:
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tasks_patient_status ON tasks(patient_id, status)"
             )
+            connection.execute(
+                "CREATE TRIGGER IF NOT EXISTS trg_tasks_terminal_status_immutable "
+                "BEFORE UPDATE OF status ON tasks "
+                "WHEN OLD.status IN ('accepted', 'cancelled') AND NEW.status IS NOT OLD.status "
+                "BEGIN "
+                "SELECT RAISE(ABORT, 'cannot transition terminal task status'); "
+                "END"
+            )
 
     def _file_identity(self) -> tuple[int, int] | None:
         try:
@@ -353,6 +362,69 @@ class SqliteTaskStore:
         ):
             raise ValueError("synthetic task store rejects non-demo identities")
 
+    @staticmethod
+    def _audit_event_from_json(raw: str) -> AuditEvent:
+        event = json.loads(raw)
+        return AuditEvent(
+            task_id=event["task_id"],
+            sequence=event["sequence"],
+            action=event["action"],
+            outcome=event["outcome"],
+            at_utc=event["at_utc"],
+            evidence_refs=tuple(event["evidence_refs"]),
+            screenshot_ref=event["screenshot_ref"],
+            resource_version_ref=event.get("resource_version_ref"),
+        )
+
+    @staticmethod
+    def _has_audit_outbox(connection: sqlite3.Connection) -> bool:
+        return (
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit_outbox'"
+            ).fetchone()
+            is not None
+        )
+
+    def _ensure_audit_outbox(self, connection: sqlite3.Connection) -> None:
+        if not self._has_audit_outbox(connection):
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS audit_outbox ("
+                "task_id TEXT NOT NULL, sequence INTEGER NOT NULL, "
+                "payload TEXT NOT NULL, projected_at TEXT, "
+                "PRIMARY KEY (task_id, sequence))"
+            )
+
+    @staticmethod
+    def _write_task_row(
+        connection: sqlite3.Connection, task: Task, next_revision: int, body: str, patient_id: str
+    ) -> None:
+        if task.revision == 0:
+            try:
+                connection.execute(
+                    "INSERT INTO tasks (task_id, request_id, revision, body, status, patient_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (task.task_id, task.request.request_id, next_revision, body, task.status, patient_id),
+                )
+            except sqlite3.IntegrityError as error:
+                raise ConcurrentTaskUpdate("request was created in another process") from error
+        else:
+            result = connection.execute(
+                "UPDATE tasks SET revision = ?, body = ?, status = ?, patient_id = ? "
+                "WHERE task_id = ? AND revision = ? "
+                "AND (status IS NULL OR status NOT IN ('accepted', 'cancelled') OR status = ?)",
+                (
+                    next_revision,
+                    body,
+                    task.status,
+                    patient_id,
+                    task.task_id,
+                    task.revision,
+                    task.status,
+                ),
+            )
+            if result.rowcount != 1:
+                raise ConcurrentTaskUpdate("task changed in another process")
+
     def save(self, task: Task) -> None:
         self.validate_request(task.request)
         next_revision = task.revision + 1
@@ -364,29 +436,67 @@ class SqliteTaskStore:
         connection = session.connection
         try:
             with connection:
-                if task.revision == 0:
-                    try:
-                        connection.execute(
-                            "INSERT INTO tasks (task_id, request_id, revision, body, status, patient_id) "
-                            "VALUES (?, ?, ?, ?, ?, ?)",
-                            (task.task_id, task.request.request_id, next_revision, body, task.status, patient_id),
-                        )
-                    except sqlite3.IntegrityError as error:
-                        raise ConcurrentTaskUpdate("request was created in another process") from error
-                else:
-                    result = connection.execute(
-                        "UPDATE tasks SET revision = ?, body = ?, status = ?, patient_id = ? "
-                        "WHERE task_id = ? AND revision = ?",
-                        (next_revision, body, task.status, patient_id, task.task_id, task.revision),
-                    )
-                    if result.rowcount != 1:
-                        raise ConcurrentTaskUpdate("task changed in another process")
+                self._write_task_row(connection, task, next_revision, body, patient_id)
         except sqlite3.Error:
             if connection.in_transaction:
                 with suppress(sqlite3.Error):
                     connection.rollback()
             raise
         task.revision = next_revision
+
+    def save_with_audit_outbox(self, task: Task, event: AuditEvent) -> None:
+        self.validate_request(task.request)
+        next_revision = task.revision + 1
+        data = asdict(task)
+        data["revision"] = next_revision
+        body = json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False)
+        event_payload = json.dumps(asdict(event), ensure_ascii=False, sort_keys=True, allow_nan=False)
+        patient_id = task.request.subject.patient_id
+        session = self._session()
+        connection = session.connection
+        try:
+            with connection:
+                self._ensure_audit_outbox(connection)
+                self._write_task_row(connection, task, next_revision, body, patient_id)
+                connection.execute(
+                    "INSERT OR IGNORE INTO audit_outbox (task_id, sequence, payload) VALUES (?, ?, ?)",
+                    (event.task_id, event.sequence, event_payload),
+                )
+        except sqlite3.Error:
+            if connection.in_transaction:
+                with suppress(sqlite3.Error):
+                    connection.rollback()
+            raise
+        task.revision = next_revision
+
+    def pending_audit_events(self, task_id: str | None = None) -> list[AuditEvent]:
+        connection = self._session().connection
+        if not self._has_audit_outbox(connection):
+            return []
+        if task_id is not None:
+            rows = connection.execute(
+                "SELECT payload FROM audit_outbox "
+                "WHERE task_id = ? AND projected_at IS NULL ORDER BY sequence ASC",
+                (task_id,),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT payload FROM audit_outbox "
+                "WHERE projected_at IS NULL ORDER BY task_id ASC, sequence ASC"
+            ).fetchall()
+        return [self._audit_event_from_json(row[0]) for row in rows]
+
+    def mark_audit_projected(self, task_id: str, sequence: int) -> None:
+        connection = self._session().connection
+        if not self._has_audit_outbox(connection):
+            return
+        stamp = datetime.now(timezone.utc).isoformat()
+        with connection:
+            connection.execute(
+                "UPDATE audit_outbox SET projected_at = ? "
+                "WHERE task_id = ? AND sequence = ? AND projected_at IS NULL",
+                (stamp, task_id, sequence),
+            )
 
 
 class SyntheticSqliteTaskStore(SqliteTaskStore):
