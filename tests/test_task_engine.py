@@ -439,6 +439,7 @@ class TaskEngineTests(unittest.TestCase):
 
         db_path = Path(self.directory.name) / "tasks.sqlite"
         store = SyntheticSqliteTaskStore(db_path)
+        self.addCleanup(store.close)
         sink = FlakyJsonlSink(self.audit_path)
         policy = TaskPolicy("write_inpatient_notes", False, "saved_draft")
         engine = TaskEngine(
@@ -455,6 +456,7 @@ class TaskEngineTests(unittest.TestCase):
             return loaded
 
         store.get = tracking_get
+        self.addCleanup(setattr, store, "get", orig_get)
         task = engine.start(self.request(), auto_submit=True)
         sink.fail_next = True
         with self.assertRaises(OSError):
@@ -466,7 +468,9 @@ class TaskEngineTests(unittest.TestCase):
         self.assertEqual(store.get(task.task_id).status, "accepted")
         self.assertEqual(len(store.pending_audit_events(task.task_id)), 1)
 
-        reopened = self.engine(SyntheticSystem("kvm"), store=SyntheticSqliteTaskStore(db_path))
+        reopened_store = SyntheticSqliteTaskStore(db_path)
+        self.addCleanup(reopened_store.close)
+        reopened = self.engine(SyntheticSystem("kvm"), store=reopened_store)
         self.assertEqual(reopened.flush_audit(), 1)
         events = [json.loads(line) for line in self.audit_path.read_text(encoding="utf-8").splitlines()]
         self.assertEqual([e["sequence"] for e in events], [e.sequence for e in reviewed_in_mem.events])
@@ -475,6 +479,7 @@ class TaskEngineTests(unittest.TestCase):
         task2 = reopened.start(TaskRequest("request-2", "write_inpatient_notes", "Draft 2", SUBJECT, "demo://authority"))
         sink2 = FlakyJsonlSink(self.audit_path)
         store2 = SyntheticSqliteTaskStore(db_path)
+        self.addCleanup(store2.close)
         captured2 = {}
         orig_get2 = store2.get
 
@@ -485,6 +490,7 @@ class TaskEngineTests(unittest.TestCase):
             return loaded
 
         store2.get = tracking_get2
+        self.addCleanup(setattr, store2, "get", orig_get2)
         engine2 = TaskEngine(
             SyntheticKnowledge(), SyntheticSystem("kvm"), sink2,
             {"write_inpatient_notes": policy}, store=store2,
@@ -500,6 +506,7 @@ class TaskEngineTests(unittest.TestCase):
         # audit=None keeps default behavior without creating audit_outbox.
         no_audit_db = Path(self.directory.name) / "no-audit.sqlite"
         no_audit_store = SyntheticSqliteTaskStore(no_audit_db)
+        self.addCleanup(no_audit_store.close)
         no_audit_engine = TaskEngine(
             SyntheticKnowledge(), SyntheticSystem("kvm"), None,
             {"write_inpatient_notes": policy}, store=no_audit_store,
