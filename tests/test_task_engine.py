@@ -394,6 +394,148 @@ class TaskEngineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             engine._transition_status(task, "ready_to_submit")
 
+    def test_audit_sink_enforces_private_non_symlink_and_idempotency(self):
+        outside = Path(self.directory.name) / "outside.jsonl"
+        outside.write_text("", encoding="utf-8")
+        link_path = Path(self.directory.name) / "audit-link.jsonl"
+        link_path.symlink_to(outside)
+        engine_link = TaskEngine(
+            SyntheticKnowledge(), SyntheticSystem("kvm"), JsonlAuditSink(link_path),
+            {"write_inpatient_notes": TaskPolicy("write_inpatient_notes", False, "saved_draft")},
+        )
+        with self.assertRaises(PermissionError):
+            engine_link.start(self.request())
+        if os.name != "nt":
+            insecure = Path(self.directory.name) / "insecure.jsonl"
+            insecure.write_text("", encoding="utf-8")
+            insecure.chmod(0o644)
+            engine_insecure = TaskEngine(
+                SyntheticKnowledge(), SyntheticSystem("kvm"), JsonlAuditSink(insecure),
+                {"write_inpatient_notes": TaskPolicy("write_inpatient_notes", False, "saved_draft")},
+            )
+            with self.assertRaises(PermissionError):
+                engine_insecure.start(self.request())
+
+        store = SyntheticSqliteTaskStore(Path(self.directory.name) / "outbox.sqlite")
+        sink = JsonlAuditSink(self.audit_path)
+        engine = self.engine(SyntheticSystem("kvm"), store=store)
+        task = engine.start(self.request())
+        before_lines = self.audit_path.read_text(encoding="utf-8").splitlines()
+        # Re-appending an already written event is a no-op even on a fresh sink instance.
+        JsonlAuditSink(self.audit_path).append(task.events[0])
+        self.assertEqual(self.audit_path.read_text(encoding="utf-8").splitlines(), before_lines)
+
+    def test_audit_failure_after_commit_preserves_memory_and_backfills_from_outbox(self):
+        class FlakyJsonlSink(JsonlAuditSink):
+            def __init__(self, path: Path):
+                super().__init__(path)
+                self.fail_next = False
+
+            def append(self, event):
+                if self.fail_next:
+                    self.fail_next = False
+                    raise OSError("synthetic disk full")
+                super().append(event)
+
+        db_path = Path(self.directory.name) / "tasks.sqlite"
+        store = SyntheticSqliteTaskStore(db_path)
+        sink = FlakyJsonlSink(self.audit_path)
+        policy = TaskPolicy("write_inpatient_notes", False, "saved_draft")
+        engine = TaskEngine(
+            SyntheticKnowledge(), SyntheticSystem("kvm"), sink,
+            {"write_inpatient_notes": policy}, store=store,
+        )
+        captured = {}
+        orig_get = store.get
+
+        def tracking_get(tid: str):
+            loaded = orig_get(tid)
+            if loaded is not None:
+                captured[tid] = loaded
+            return loaded
+
+        store.get = tracking_get
+        task = engine.start(self.request(), auto_submit=True)
+        sink.fail_next = True
+        with self.assertRaises(OSError):
+            engine.review(task.task_id, "doctor", accepted=True)
+        # Committed DB state must not be rolled back in memory on post-commit audit failure.
+        reviewed_in_mem = captured[task.task_id]
+        self.assertEqual(reviewed_in_mem.status, "accepted")
+        self.assertEqual(len(reviewed_in_mem.reviews), 1)
+        self.assertEqual(store.get(task.task_id).status, "accepted")
+        self.assertEqual(len(store.pending_audit_events(task.task_id)), 1)
+
+        reopened = self.engine(SyntheticSystem("kvm"), store=SyntheticSqliteTaskStore(db_path))
+        self.assertEqual(reopened.flush_audit(), 1)
+        events = [json.loads(line) for line in self.audit_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([e["sequence"] for e in events], [e.sequence for e in reviewed_in_mem.events])
+
+        # Same check for cancel() after DB commit.
+        task2 = reopened.start(TaskRequest("request-2", "write_inpatient_notes", "Draft 2", SUBJECT, "demo://authority"))
+        sink2 = FlakyJsonlSink(self.audit_path)
+        store2 = SyntheticSqliteTaskStore(db_path)
+        captured2 = {}
+        orig_get2 = store2.get
+
+        def tracking_get2(tid: str):
+            loaded = orig_get2(tid)
+            if loaded is not None:
+                captured2[tid] = loaded
+            return loaded
+
+        store2.get = tracking_get2
+        engine2 = TaskEngine(
+            SyntheticKnowledge(), SyntheticSystem("kvm"), sink2,
+            {"write_inpatient_notes": policy}, store=store2,
+        )
+        sink2.fail_next = True
+        with self.assertRaises(OSError):
+            engine2.cancel(task2.task_id, "clinician cancelled")
+        self.assertEqual(captured2[task2.task_id].status, "cancelled")
+        self.assertEqual(captured2[task2.task_id].review_feedback, "clinician cancelled")
+        self.assertEqual(store2.get(task2.task_id).status, "cancelled")
+        self.assertEqual(reopened.flush_audit(), 1)
+
+        # audit=None keeps default behavior without creating audit_outbox.
+        no_audit_db = Path(self.directory.name) / "no-audit.sqlite"
+        no_audit_store = SyntheticSqliteTaskStore(no_audit_db)
+        no_audit_engine = TaskEngine(
+            SyntheticKnowledge(), SyntheticSystem("kvm"), None,
+            {"write_inpatient_notes": policy}, store=no_audit_store,
+        )
+        no_audit_engine.start(self.request())
+        self.assertFalse(no_audit_store._has_audit_outbox(no_audit_store._connect()))
+
+    def test_terminal_status_is_immutable_in_sqlite(self):
+        import sqlite3
+
+        db_path = Path(self.directory.name) / "terminal.sqlite"
+        store = SyntheticSqliteTaskStore(db_path)
+        engine = self.engine(SyntheticSystem("kvm"), store=store)
+        task = engine.start(self.request(), auto_submit=True)
+        engine.review(task.task_id, "doctor", accepted=True)
+
+        # Rejected action on terminal task still records rejected_state audit event.
+        with self.assertRaises(ValueError):
+            engine.submit(task.task_id)
+        self.assertEqual(store.get(task.task_id).status, "accepted")
+
+        # Direct store.save() rollback from terminal status is blocked by SQL CAS guard.
+        tampered = store.get(task.task_id)
+        tampered.status = "ready_to_submit"
+        with self.assertRaises(ConcurrentTaskUpdate):
+            store.save(tampered)
+        self.assertEqual(store.get(task.task_id).status, "accepted")
+
+        # Direct SQL UPDATE on terminal status is blocked by BEFORE UPDATE trigger.
+        conn = sqlite3.connect(db_path)
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("UPDATE tasks SET status = 'ready_to_submit' WHERE task_id = ?", (task.task_id,))
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

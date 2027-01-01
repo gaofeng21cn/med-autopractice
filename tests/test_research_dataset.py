@@ -82,6 +82,12 @@ class NormalizationTests(unittest.TestCase):
         self.assertNotIn(sample, first)
         self.assertTrue(first.startswith("S"))
 
+    def test_subject_id_avoids_delimiter_collisions_and_keeps_missing_none(self):
+        self.assertNotEqual(pseudonym("HOSP-A|1", "2001"), pseudonym("HOSP-A", "1|2001"))
+        self.assertNotEqual(pseudonym("HOSP-A:1", "2001"), pseudonym("HOSP-A", "1:2001"))
+        self.assertIsNone(pseudonym("HOSP-A", None))
+        self.assertIsNone(pseudonym("", "2001"))
+
 
 class DatasetTests(unittest.TestCase):
     def setUp(self):

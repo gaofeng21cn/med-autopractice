@@ -9,6 +9,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import stat
 from uuid import uuid4
 
 from med_autopractice.adapters.ports import AuditSink, ClinicalSystem, TaskStore
@@ -18,6 +19,7 @@ from med_autopractice.domain.task import (
     TaskRequest, WorkflowInputRequired,
 )
 from med_autopractice.medicine.ports import ClinicalKnowledge
+from med_autopractice.platform.security import is_windows, open_private_rw
 
 
 class JsonlAuditSink:
@@ -25,19 +27,72 @@ class JsonlAuditSink:
 
     def __init__(self, path: Path):
         self.path = path
+        self._seen_events: set[tuple[str, int]] = set()
+        self._seen_identity: tuple[int, int] | None = None
+        self._seen_offset: int = 0
+
+    def _index_existing(self, fd: int, identity: os.stat_result) -> None:
+        file_id = (identity.st_dev, identity.st_ino)
+        if self._seen_identity != file_id or identity.st_size < self._seen_offset:
+            self._seen_events.clear()
+            self._seen_identity = file_id
+            self._seen_offset = 0
+        if identity.st_size <= self._seen_offset:
+            return
+        os.lseek(fd, self._seen_offset, os.SEEK_SET)
+        chunks: list[bytes] = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+        last_nl = raw.rfind(b"\n")
+        if last_nl < 0:
+            return
+        complete = raw[: last_nl + 1]
+        for line in complete.splitlines():
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                continue
+            if isinstance(record, dict):
+                task_id = record.get("task_id")
+                seq = record.get("sequence")
+                if isinstance(task_id, str) and isinstance(seq, int) and not isinstance(seq, bool):
+                    self._seen_events.add((task_id, seq))
+        self._seen_offset += len(complete)
 
     def append(self, event: AuditEvent) -> None:
-        data = json.dumps(asdict(event), ensure_ascii=False, sort_keys=True) + "\n"
-        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        open_private_rw(self.path)
+        flags = os.O_RDWR | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(self.path, flags, 0o600)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                fd = -1
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
+            identity = os.fstat(fd)
+            if not stat.S_ISREG(identity.st_mode):
+                raise PermissionError("audit log must be a regular file")
+            if not is_windows() and (
+                identity.st_uid != os.getuid() or stat.S_IMODE(identity.st_mode) & 0o077
+            ):
+                raise PermissionError("audit log must be private to its owner")
+            self._index_existing(fd, identity)
+            event_key = (event.task_id, event.sequence)
+            if event_key in self._seen_events:
+                return
+            encoded = (json.dumps(asdict(event), ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+            view = memoryview(encoded)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+            os.fsync(fd)
+            after_size = os.fstat(fd).st_size
+            self._seen_events.add(event_key)
+            if after_size == self._seen_offset + len(encoded):
+                self._seen_offset = after_size
         finally:
-            if fd >= 0:
-                os.close(fd)
+            os.close(fd)
 
 
 TERMINAL_TASK_STATUSES: frozenset[str] = frozenset({"accepted", "cancelled"})
@@ -179,13 +234,29 @@ class TaskEngine:
             refs = (clinician_id, *refs)
         if task.receipt is not None and task.receipt.object_ref:
             refs = (*refs, f"external_draft_retained:{task.receipt.object_ref}")
+        previous_revision = task.revision
         try:
             self._event(task, "cancel", "cancelled", refs)
         except Exception:
-            task.status = previous_status
-            task.review_feedback = previous_feedback
+            if task.revision == previous_revision:
+                task.status = previous_status
+                task.review_feedback = previous_feedback
             raise
         return task
+
+    def flush_audit(self, task_id: str | None = None) -> int:
+        if self.audit is None:
+            return 0
+        pending_fn = getattr(self.store, "pending_audit_events", None)
+        mark_fn = getattr(self.store, "mark_audit_projected", None)
+        if not callable(pending_fn) or not callable(mark_fn):
+            return 0
+        flushed = 0
+        for pending in pending_fn(task_id):
+            self.audit.append(pending)
+            mark_fn(pending.task_id, pending.sequence)
+            flushed += 1
+        return flushed
 
     def _event(
         self, task: Task, action: str, outcome: str,
@@ -199,6 +270,15 @@ class TaskEngine:
             evidence_refs=refs, screenshot_ref=screenshot_ref, resource_version_ref=resource_version_ref,
         )
         task.events.append(event)
+        save_with_outbox = getattr(self.store, "save_with_audit_outbox", None)
+        if self.audit is not None and callable(save_with_outbox):
+            try:
+                save_with_outbox(task, event)
+            except Exception:
+                task.events.pop()
+                raise
+            self.flush_audit(task.task_id)
+            return
         try:
             self.store.save(task)
         except Exception:
@@ -489,6 +569,7 @@ class TaskEngine:
                 self._event(task, "clinician_review", "target_changed", latest.trace_refs)
                 return task
         next_status = "accepted" if accepted else "changes_requested"
+        previous_feedback = task.review_feedback
         previous_status = self._transition_status(task, next_status)
         task.review_feedback = None if accepted else feedback
         task.reviews.append(ReviewDecision(
@@ -499,12 +580,14 @@ class TaskEngine:
             feedback=feedback, at_utc=datetime.now(timezone.utc).isoformat(),
         ))
         refs = (clinician_id,) if accepted else (clinician_id, sha256(feedback.encode()).hexdigest())
+        previous_revision = task.revision
         try:
             self._event(task, "clinician_review", next_status, refs)
         except Exception:
-            task.reviews.pop()
-            task.status = previous_status
-            task.review_feedback = None
+            if task.revision == previous_revision:
+                task.reviews.pop()
+                task.status = previous_status
+                task.review_feedback = previous_feedback
             raise
         return task
 
@@ -547,16 +630,18 @@ class TaskEngine:
         task.idempotency_key = None
         self._transition_status(task, next_status)
         refs = (proposal.digest, f"superseded_key:{superseded_key}") if superseded_key else (proposal.digest,)
+        previous_revision = task.revision
         try:
             self._event(task, "revise_proposal", next_status, refs)
         except Exception:
-            (
-                task.proposal,
-                task.prepared_digest,
-                task.readback,
-                task.review_feedback,
-                task.idempotency_key,
-                task.status,
-            ) = previous
+            if task.revision == previous_revision:
+                (
+                    task.proposal,
+                    task.prepared_digest,
+                    task.readback,
+                    task.review_feedback,
+                    task.idempotency_key,
+                    task.status,
+                ) = previous
             raise
         return task

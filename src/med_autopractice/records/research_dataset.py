@@ -108,14 +108,17 @@ _PROCEDURE_PATTERNS = (
 def pseudonym(site_id: Any, inpatient_no: Any) -> str | None:
     """Return a stable per-site study identifier instead of a direct identifier.
 
-    The digest is deterministic, so re-running the export keeps the same
-    ``subject_id`` for the same hospital number while the tables themselves
-    carry no name, identity-card number or phone.
+    Uses unambiguous length-prefixed encoding so separators inside ``site_id``
+    or ``inpatient_no`` cannot collide. Returns ``None`` when either input is
+    missing; downstream aggregation must not merge distinct missing-ID rows.
     """
 
     if not site_id or not inpatient_no:
         return None
-    digest = hashlib.sha256(f"{site_id}|{inpatient_no}".encode("utf-8")).hexdigest()
+    site_text = str(site_id)
+    inpatient_text = str(inpatient_no)
+    encoded = f"{len(site_text)}:{site_text}|{len(inpatient_text)}:{inpatient_text}"
+    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
     return "S" + digest[:12]
 
 

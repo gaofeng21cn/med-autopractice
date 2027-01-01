@@ -91,6 +91,8 @@ class Se007aTaskStorePerfTests(unittest.TestCase):
         # Null out indexed columns on t1 to verify startup backfill + corrupt non-matching row skip.
         conn = sqlite3.connect(self.db_path)
         try:
+            # Simulate a pre-trigger legacy table before reopening to backfill and re-install the trigger.
+            conn.execute("DROP TRIGGER IF EXISTS trg_tasks_terminal_status_immutable")
             conn.execute("UPDATE tasks SET status = NULL, patient_id = NULL WHERE task_id = ?", (t1.task_id,))
             conn.execute(
                 "INSERT INTO tasks (task_id, request_id, revision, body, status, patient_id) "
