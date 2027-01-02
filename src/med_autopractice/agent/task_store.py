@@ -312,7 +312,6 @@ class SqliteTaskStore:
         if patient_id is not None:
             clauses.append("(patient_id = ? OR patient_id IS NULL)")
             params.append(patient_id)
-        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         session = self._session()
         connection = session.connection
         results: list[Task] = []
@@ -425,18 +424,30 @@ class SqliteTaskStore:
             if result.rowcount != 1:
                 raise ConcurrentTaskUpdate("task changed in another process")
 
-    def save(self, task: Task) -> None:
+    def _persist(self, task: Task, event: AuditEvent | None = None) -> None:
         self.validate_request(task.request)
         next_revision = task.revision + 1
         data = asdict(task)
         data["revision"] = next_revision
         body = json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False)
+        event_payload = (
+            json.dumps(asdict(event), ensure_ascii=False, sort_keys=True, allow_nan=False)
+            if event is not None
+            else None
+        )
         patient_id = task.request.subject.patient_id
         session = self._session()
         connection = session.connection
         try:
             with connection:
+                if event is not None:
+                    self._ensure_audit_outbox(connection)
                 self._write_task_row(connection, task, next_revision, body, patient_id)
+                if event is not None:
+                    connection.execute(
+                        "INSERT OR IGNORE INTO audit_outbox (task_id, sequence, payload) VALUES (?, ?, ?)",
+                        (event.task_id, event.sequence, event_payload),
+                    )
         except sqlite3.Error:
             if connection.in_transaction:
                 with suppress(sqlite3.Error):
@@ -444,30 +455,11 @@ class SqliteTaskStore:
             raise
         task.revision = next_revision
 
+    def save(self, task: Task) -> None:
+        self._persist(task)
+
     def save_with_audit_outbox(self, task: Task, event: AuditEvent) -> None:
-        self.validate_request(task.request)
-        next_revision = task.revision + 1
-        data = asdict(task)
-        data["revision"] = next_revision
-        body = json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False)
-        event_payload = json.dumps(asdict(event), ensure_ascii=False, sort_keys=True, allow_nan=False)
-        patient_id = task.request.subject.patient_id
-        session = self._session()
-        connection = session.connection
-        try:
-            with connection:
-                self._ensure_audit_outbox(connection)
-                self._write_task_row(connection, task, next_revision, body, patient_id)
-                connection.execute(
-                    "INSERT OR IGNORE INTO audit_outbox (task_id, sequence, payload) VALUES (?, ?, ?)",
-                    (event.task_id, event.sequence, event_payload),
-                )
-        except sqlite3.Error:
-            if connection.in_transaction:
-                with suppress(sqlite3.Error):
-                    connection.rollback()
-            raise
-        task.revision = next_revision
+        self._persist(task, event)
 
     def pending_audit_events(self, task_id: str | None = None) -> list[AuditEvent]:
         connection = self._session().connection

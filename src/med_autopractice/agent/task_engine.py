@@ -493,8 +493,7 @@ class TaskEngine:
         if task.proposal is None:
             return False
         return (
-            task.proposal is not None
-            and readback.subject == task.request.subject
+            readback.subject == task.request.subject
             and readback.object_ref == receipt.object_ref
             and readback.proposal_digest == task.proposal.digest
             and json.dumps(readback.visible_payload, ensure_ascii=False, sort_keys=True)

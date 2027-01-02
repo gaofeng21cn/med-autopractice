@@ -8,7 +8,7 @@ import json
 from typing import Any
 
 from med_autopractice.adapters.playbook_runner import PlaybookExecutionResult, PlaybookRunner, UIDriver
-from med_autopractice.adapters.ui import HospitalUI, UIProfile, UIStateError, VisibleObject
+from med_autopractice.adapters.ui import UIProfile, UIStateError, VisibleObject
 from med_autopractice.domain.task import (
     ExecutionReceipt, Fact, Proposal, Snapshot, SourceCoverage, SubjectRef, Task,
 )
@@ -18,18 +18,26 @@ from med_autopractice.workflows.site_playbook import Playbook
 _CANONICAL_STATES = frozenset({"saved_draft", "entered", "active", "stopped", "cancelled", "draft"})
 
 
+def _lookup_state_map(text_val: str, state_map: Mapping[str, str] | None = None) -> str | None:
+    if not state_map:
+        return None
+    if text_val in state_map:
+        return str(state_map[text_val]).strip()
+    for key, mapped in sorted(state_map.items(), key=lambda kv: len(str(kv[0])), reverse=True):
+        if key and str(key) in text_val:
+            return str(mapped).strip()
+    return None
+
+
 def _normalize_state(raw: Any, state_map: Mapping[str, str] | None = None) -> str:
     if raw is None:
         return ""
     text_val = str(raw).strip()
     if not text_val:
         return ""
-    if state_map:
-        if text_val in state_map:
-            return str(state_map[text_val]).strip()
-        for key, mapped in sorted(state_map.items(), key=lambda kv: len(str(kv[0])), reverse=True):
-            if key and str(key) in text_val:
-                return str(mapped).strip()
+    mapped = _lookup_state_map(text_val, state_map)
+    if mapped is not None:
+        return mapped
     if text_val in _CANONICAL_STATES:
         return text_val
     return ""
@@ -71,12 +79,7 @@ def _normalize_order_rows(raw_table: Mapping[str, Any], binding: Mapping[str, An
             row["object_ref"] = str(row["target_ref"])
         if "status" in row and row["status"] is not None:
             raw_status = str(row["status"]).strip()
-            mapped_status = status_map.get(raw_status)
-            if mapped_status is None:
-                for key, val in sorted(status_map.items(), key=lambda kv: len(str(kv[0])), reverse=True):
-                    if key and str(key) in raw_status:
-                        mapped_status = str(val)
-                        break
+            mapped_status = _lookup_state_map(raw_status, status_map)
             row["status"] = (mapped_status or raw_status).strip().lower()
         normalized_rows.append(row)
     return normalized_rows
